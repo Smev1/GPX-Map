@@ -1,5 +1,6 @@
 node_modules
 dist
 vite.log
+vite.pid
 .DS_Store
 public/vendor

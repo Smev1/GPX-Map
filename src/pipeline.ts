@@ -11,6 +11,7 @@ import { limitSlope, sampleGrid, smoothGrid } from './geometry/heightmap'
 import { trimPolyline, ribbonQuads } from './geometry/ribbon'
 import { multiPolyArea, ringFromPoints, verifyFit, type MultiPoly } from './geometry/polygons'
 import { clipRings, unionRings } from './geometry/booleans'
+import { buildFeatures, surfaceSampler } from './geometry/features'
 import { buildTerrainSolid } from './geometry/terrain'
 import { buildTrailSolid } from './geometry/trail'
 import { closeLoop } from './geometry/route'
@@ -56,11 +57,17 @@ export interface ModelStats {
   trailVolumeMm3: number
   routeLengthMm: number
   minClearanceMm: number
+  buildingCount: number
+  waterCount: number
+  waterTriangles: number
+  waterVolumeMm3: number
 }
 
 export interface ModelResult {
   terrain: SolidMesh
   trail: SolidMesh
+  /** separate water part, printed in its own colour; null when none is in the crop */
+  water: SolidMesh | null
   combined: SolidMesh
   stats: ModelStats
   warnings: string[]
@@ -111,6 +118,49 @@ export interface BuildInput {
   options: ModelOptions
   /** crop chosen on the map; omit to auto-fit the route */
   selection?: LayoutOverride
+  /** OpenStreetMap footprints in local metres, same frame as `segmentsM` */
+  features?: {
+    buildings?: { ring: Pt[]; heightM: number }[]
+    water?: { ring: Pt[]; closed: boolean; widthM?: number }[]
+  }
+}
+
+/** Split a polyline into runs no longer than `maxLength`, so a river can follow
+ *  the land down a valley instead of flattening to one water level. */
+function chunkPolyline(points: Pt[], maxLength: number): Pt[][] {
+  if (points.length < 2) return []
+  const chunks: Pt[][] = []
+  let current: Pt[] = [points[0]]
+  let length = 0
+  for (let i = 1; i < points.length; i++) {
+    let from = points[i - 1]
+    const to = points[i]
+    let remaining = Math.hypot(to.x - from.x, to.y - from.y)
+    while (remaining > 1e-9) {
+      const room = maxLength - length
+      if (remaining <= room) {
+        current.push(to)
+        length += remaining
+        break
+      }
+      if (room < 1e-6) {
+        chunks.push(current)
+        current = [from]
+        length = 0
+        continue
+      }
+      const t = room / remaining
+      const cut = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t }
+      current.push(cut)
+      chunks.push(current)
+      current = [cut]
+      length = 0
+      from = cut
+      remaining -= room
+    }
+  }
+  if (current.length >= 2) chunks.push(current)
+  return chunks
 }
 
 export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Promise<ModelResult> {
@@ -161,11 +211,44 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     baseMm: options.baseMm,
   }
 
+  // --- OpenStreetMap features --------------------------------------------
+  const insetMm = shrinkPolygon(layout.shapePolygonMm, 0.8)
+  const toMm = (p: Pt) => ({ x: (p.x - layout.centreM.x) * layout.scale, y: (p.y - layout.centreM.y) * layout.scale })
+
+  const waterBodiesMm: Pt[][] = []
+  for (const body of input.features?.water ?? []) {
+    const points = body.ring.map(toMm)
+    if (body.closed) {
+      waterBodiesMm.push(points)
+      continue
+    }
+    // A river arrives as a centreline: buffer it, one short run at a time so
+    // each stretch keeps the water level of the ground it crosses.
+    const halfWidth = Math.max(((body.widthM ?? 10) / 2) * layout.scale, 0.25)
+    for (const chunk of chunkPolyline(points, 80 * layout.scale)) {
+      const rings = await unionRings(ribbonQuads(chunk, halfWidth))
+      for (const ring of rings) waterBodiesMm.push(ring.map(([x, y]) => ({ x, y })))
+    }
+  }
+
+  const sampler = surfaceSampler(terrainSpec)
+  const featureSolids = await buildFeatures({
+    terrain: terrainSpec,
+    insetPolygonMm: insetMm,
+    buildings: (input.features?.buildings ?? []).map((building) => ({
+      ring: building.ring.map(toMm),
+      heightM: building.heightM,
+    })),
+    water: waterBodiesMm,
+    zMaxMm: sampler.maxZ + 1,
+    mmPerM: layout.scale,
+  })
+
   // --- trail and slot footprints -----------------------------------------
   onProgress?.('Building trail corridor', 0.35)
   const slotHalfWidth = (options.trailWidthMm + 2 * options.marginMm) / 2
   const stripHalfWidth = options.trailWidthMm / 2
-  const insetRing = [ringFromPoints(shrinkPolygon(layout.shapePolygonMm, 0.8))]
+  const insetRing = [ringFromPoints(insetMm)]
 
   const slotRaw = await unionRings(segmentsMm.flatMap((segment) => ribbonQuads(segment, slotHalfWidth)))
   if (slotRaw.length === 0) throw new Error('Could not build a trail corridor from this route')
@@ -192,8 +275,20 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     ...terrainSpec,
     shape: options.shape,
     shapePolygonMm: layout.shapePolygonMm,
+    additions: featureSolids.buildings,
+    cuts: featureSolids.waterCuts,
     slot: { polygons: slotPolygons, floorMm, through },
   })
+
+  const water = featureSolids.water.length > 0 ? mergeMeshes(featureSolids.water) : null
+  if (water) {
+    const waterCheck = checkManifold(water)
+    if (!waterCheck.ok) {
+      throw new Error(
+        `Water piece is not watertight (${waterCheck.boundaryEdges} boundary, ${waterCheck.nonManifoldEdges} non-manifold, ${waterCheck.flippedEdges} flipped, ${waterCheck.degenerateTriangles} degenerate)`,
+      )
+    }
+  }
 
   onProgress?.('Building trail piece', 0.75)
   const trail = await buildTrailSolid({
@@ -209,13 +304,13 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
   const terrainCheck = checkManifold(terrain)
   if (!terrainCheck.ok) {
     throw new Error(
-      `Terrain is not watertight (${terrainCheck.boundaryEdges} boundary, ${terrainCheck.nonManifoldEdges} non-manifold, ${terrainCheck.flippedEdges} flipped edges)`,
+      `Terrain is not watertight (${terrainCheck.boundaryEdges} boundary, ${terrainCheck.nonManifoldEdges} non-manifold, ${terrainCheck.flippedEdges} flipped, ${terrainCheck.degenerateTriangles} degenerate)`,
     )
   }
   const trailCheck = checkManifold(trail)
   if (!trailCheck.ok) {
     throw new Error(
-      `Trail piece is not watertight (${trailCheck.boundaryEdges} boundary, ${trailCheck.nonManifoldEdges} non-manifold, ${trailCheck.flippedEdges} flipped edges)`,
+      `Trail piece is not watertight (${trailCheck.boundaryEdges} boundary, ${trailCheck.nonManifoldEdges} non-manifold, ${trailCheck.flippedEdges} flipped, ${trailCheck.degenerateTriangles} degenerate)`,
     )
   }
 
@@ -261,13 +356,18 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     trailVolumeMm3: signedVolume(trail),
     routeLengthMm,
     minClearanceMm: fit.minClearance,
+    buildingCount: featureSolids.buildingCount,
+    waterCount: featureSolids.waterCount,
+    waterTriangles: water ? water.indices.length / 3 : 0,
+    waterVolumeMm3: water ? signedVolume(water) : 0,
   }
 
   onProgress?.('Done', 1)
   return {
     terrain,
     trail,
-    combined: mergeMeshes([terrain, trail]),
+    water,
+    combined: mergeMeshes(water ? [terrain, trail, water] : [terrain, trail]),
     stats,
     warnings,
     slotPolygons,

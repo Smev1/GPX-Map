@@ -6,8 +6,10 @@ import type { SolidMesh } from './geometry/mesh'
 interface ViewerProps {
   terrain: SolidMesh | null
   trail: SolidMesh | null
+  water: SolidMesh | null
   showTerrain: boolean
   showTrail: boolean
+  showWater: boolean
 }
 
 interface SceneState {
@@ -45,7 +47,7 @@ function frame(content: THREE.Group, camera: THREE.PerspectiveCamera, controls: 
   controls.update()
 }
 
-export function Viewer({ terrain, trail, showTerrain, showTrail }: ViewerProps) {
+export function Viewer({ terrain, trail, water, showTerrain, showTrail, showWater }: ViewerProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef<SceneState | null>(null)
 
@@ -136,20 +138,22 @@ export function Viewer({ terrain, trail, showTerrain, showTrail }: ViewerProps) 
 
     const terrainMesh = terrain ? buildMesh(terrain, '#b3c4aa', 'terrain') : null
     const trailMesh = trail ? buildMesh(trail, '#c9622f', 'trail') : null
+    const waterMesh = water ? buildMesh(water, '#7fa8c4', 'water') : null
     if (terrainMesh) state.content.add(terrainMesh)
     if (trailMesh) state.content.add(trailMesh)
+    if (waterMesh) state.content.add(waterMesh)
 
     if (state.content.children.length === 0) return
     frame(state.content, state.camera, state.controls)
-  }, [terrain, trail])
+  }, [terrain, trail, water])
 
   useEffect(() => {
     const state = stateRef.current
     if (!state) return
     state.content.children.forEach((child) => {
-      child.visible = child.name === 'trail' ? showTrail : showTerrain
+      child.visible = child.name === 'trail' ? showTrail : child.name === 'water' ? showWater : showTerrain
     })
-  }, [showTerrain, showTrail, terrain, trail])
+  }, [showTerrain, showTrail, showWater, terrain, trail, water])
 
   return <div className="viewer" ref={hostRef} />
 }

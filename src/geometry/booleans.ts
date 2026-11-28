@@ -82,18 +82,62 @@ function assertOk(manifold: { status(): string }, operation: string): void {
   if (status !== 'NoError') throw new Error(`manifold ${operation} failed: ${status}`)
 }
 
+interface ManifoldHandle {
+  status(): string
+  getMesh(): { numProp: number; vertProperties: Float32Array; triVerts: Uint32Array }
+  delete(): void
+  simplify(tolerance?: number): unknown
+}
+
+/**
+ * Boolean output, minus the sliver triangles that coplanar map footprints leave
+ * behind. Ten micrometres is still two orders of magnitude below a print layer,
+ * so this only removes degenerate geometry.
+ */
+function settle(result: ManifoldHandle): SolidMesh {
+  assertOk(result, 'boolean')
+  const simplified = result.simplify(0.01) as ManifoldHandle
+  assertOk(simplified, 'simplify')
+  const out = fromManifold(simplified)
+  if (simplified !== result) {
+    simplified.delete()
+    result.delete()
+  } else {
+    result.delete()
+  }
+  return out
+}
+
 export async function subtractMesh(a: SolidMesh, b: SolidMesh): Promise<SolidMesh> {
   const wasm = await initManifold()
-  const result = toManifold(wasm, a).subtract(toManifold(wasm, b))
-  assertOk(result, 'subtract')
-  return fromManifold(result)
+  return settle(toManifold(wasm, a).subtract(toManifold(wasm, b)) as unknown as ManifoldHandle)
 }
 
 export async function intersectMesh(a: SolidMesh, b: SolidMesh): Promise<SolidMesh> {
   const wasm = await initManifold()
-  const result = toManifold(wasm, a).intersect(toManifold(wasm, b))
-  assertOk(result, 'intersect')
-  return fromManifold(result)
+  return settle(toManifold(wasm, a).intersect(toManifold(wasm, b)) as unknown as ManifoldHandle)
+}
+
+function batch(wasm: ManifoldToplevel, op: (list: unknown[]) => unknown, meshes: SolidMesh[]): SolidMesh {
+  const list = meshes.map((mesh) => toManifold(wasm, mesh))
+  const out = settle(op(list) as ManifoldHandle)
+  for (const item of list) (item as { delete(): void }).delete()
+  return out
+}
+
+/** Union of many solids in one pass (buildings into the terrain). */
+export async function unionMeshes(meshes: SolidMesh[]): Promise<SolidMesh> {
+  if (meshes.length === 0) throw new Error('nothing to union')
+  if (meshes.length === 1) return meshes[0]
+  const wasm = await initManifold()
+  return batch(wasm, (list) => wasm.Manifold.union(list as never), meshes)
+}
+
+/** `meshes[0]` minus the union of the rest (water pockets out of the terrain). */
+export async function subtractMeshes(meshes: SolidMesh[]): Promise<SolidMesh> {
+  if (meshes.length < 2) throw new Error('nothing to subtract')
+  const wasm = await initManifold()
+  return batch(wasm, (list) => wasm.Manifold.difference(list as never), meshes)
 }
 
 /** Union of overlapping rings (outer CCW, holes CW). */
@@ -116,6 +160,14 @@ export async function clipRings(rings: MultiPoly, mask: MultiPoly): Promise<Mult
   return section.toPolygons() as unknown as MultiPoly
 }
 
+/** Inward (negative) or outward (positive) offset of a set of rings, in mm. */
+export async function offsetRings(rings: MultiPoly, delta: number): Promise<MultiPoly> {
+  const cleaned = cleanRings(rings)
+  if (cleaned.length === 0) return []
+  const wasm = await initManifold()
+  return new wasm.CrossSection(cleaned as never).offset(delta).toPolygons() as unknown as MultiPoly
+}
+
 /** Straight extrusion of rings between two heights, in the XY plane. */
 export async function extrudePolygon(polygons: MultiPoly, z0: number, z1: number): Promise<SolidMesh> {
   const wasm = await initManifold()
@@ -123,7 +175,11 @@ export async function extrudePolygon(polygons: MultiPoly, z0: number, z1: number
   if (height <= 0) throw new Error('extrusion height must be positive')
   const rings = cleanRings(polygons)
   if (rings.length === 0) throw new Error('cannot extrude an empty polygon')
-  const result = wasm.Manifold.extrude(rings as never, height).translate([0, 0, z0])
+  // Map data arrives with self-intersections and duplicate corners; a round trip
+  // through CrossSection resolves them, which extrude otherwise rejects outright.
+  const repaired = new wasm.CrossSection(rings as never).toPolygons() as unknown as MultiPoly
+  if (repaired.length === 0) throw new Error('cannot extrude an empty polygon')
+  const result = wasm.Manifold.extrude(repaired as never, height).translate([0, 0, z0])
   assertOk(result, 'extrude')
   return fromManifold(result)
 }

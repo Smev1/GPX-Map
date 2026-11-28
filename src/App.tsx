@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { parseGpx, type ParsedGpx } from './io/gpx'
+import { fetchOsmFeatures, type OsmFeatures } from './io/osm'
 import { makeProjection } from './geometry/projection'
 import { prepareRoute } from './geometry/route'
 import { heightAtLocal } from './geometry/heightmap'
@@ -72,6 +73,10 @@ export default function App() {
   const [showTerrain, setShowTerrain] = useState(true)
   const [showTrail, setShowTrail] = useState(true)
   const [showRoute, setShowRoute] = useState(true)
+  const [showBuildings, setShowBuildings] = useState(true)
+  const [showWater, setShowWater] = useState(true)
+  const [features, setFeatures] = useState<OsmFeatures | null>(null)
+  const [featureStatus, setFeatureStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [basemap, setBasemap] = useState<Basemap>('light')
   const [view, setView] = useState<'map' | '3d'>('map')
   const [focus, setFocus] = useState(0)
@@ -97,10 +102,80 @@ export default function App() {
     setResult(null)
   }, [])
 
+  const boundsFor = (sel: MapSelection) => {
+    const half = sel.groundWidthM / 2
+    const projection = makeProjection(sel.lat, sel.lon)
+    const southWest = projection.toLatLon(-half, -half)
+    const northEast = projection.toLatLon(half, half)
+    return { minLat: southWest.lat, minLon: southWest.lon, maxLat: northEast.lat, maxLon: northEast.lon }
+  }
+
+  // Building and water footprints follow the crop box, debounced so dragging it
+  // does not fire a query per pointermove.
+  const featureKey = selection
+    ? `${selection.lat.toFixed(4)},${selection.lon.toFixed(4)},${Math.round(selection.groundWidthM / 20)}`
+    : ''
+  useEffect(() => {
+    if (!selection || (!showBuildings && !showWater)) {
+      setFeatures(null)
+      setFeatureStatus('idle')
+      return
+    }
+    const controller = new AbortController()
+    const bounds = boundsFor(selection)
+    const timer = setTimeout(() => {
+      setFeatureStatus('loading')
+      fetchOsmFeatures(bounds, controller.signal)
+        .then((data) => {
+          setFeatures(data)
+          setFeatureStatus('ready')
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return
+          setFeatures(null)
+          setFeatureStatus('error')
+        })
+    }, 700)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [featureKey, showBuildings, showWater])
+
   const trackLines = useMemo(
     () => (parsed ? parsed.segments.map((segment) => segment.map((p) => ({ lat: p.lat, lon: p.lon }))) : []),
     [parsed],
   )
+
+  const featureGeoJson = useMemo(() => {
+    if (!features) return null
+    const polygon = (points: [number, number][]): GeoJSON.Feature => ({
+      type: 'Feature',
+      properties: {},
+      geometry: { type: 'Polygon', coordinates: [points] },
+    })
+    return {
+      buildings: {
+        type: 'FeatureCollection',
+        features: features.buildings.map((building) => polygon(building.points)),
+      } as GeoJSON.FeatureCollection,
+      water: {
+        type: 'FeatureCollection',
+        features: features.water.filter((body) => body.closed).map((body) => polygon(body.points)),
+      } as GeoJSON.FeatureCollection,
+      waterLines: {
+        type: 'FeatureCollection',
+        features: features.water
+          .filter((body) => !body.closed)
+          .map((body) => ({
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'LineString', coordinates: body.points },
+          })) as GeoJSON.Feature[],
+      } as GeoJSON.FeatureCollection,
+    }
+  }, [features])
 
   const loadTracks = useCallback(
     (tracks: ParsedGpx) => {
@@ -187,6 +262,8 @@ export default function App() {
     setShowTerrain(true)
     setShowTrail(true)
     setShowRoute(true)
+    setShowBuildings(true)
+    setShowWater(true)
     setError(null)
     if (parsed) {
       setSelection(fitSelectionToTrack(parsed.segments.flat(), DEFAULTS.shape, DEFAULTS.paddingPct))
@@ -210,6 +287,27 @@ export default function App() {
       const southWest = projection.toLatLon(layout.centreM.x - half, layout.centreM.y - half)
       const northEast = projection.toLatLon(layout.centreM.x + half, layout.centreM.y + half)
 
+      // Overpass answers from a per-box cache, so re-asking here is cheap and
+      // guarantees the geometry matches the crop the model is built from.
+      let mapFeatures: OsmFeatures | null = null
+      if (showBuildings || showWater) {
+        setProgress({ label: 'Reading OpenStreetMap', pct: 5 })
+        mapFeatures = await fetchOsmFeatures(boundsFor(selection)).catch(() => null)
+        if (!mapFeatures) setError('OpenStreetMap data could not be loaded — building the terrain and trail only.')
+      }
+      const toLocal = (points: [number, number][]) =>
+        points.map(([lon, lat]) => projection.toLocal(lat, lon))
+      const featureInput = mapFeatures
+        ? {
+            buildings: showBuildings
+              ? mapFeatures.buildings.map((building) => ({ ring: toLocal(building.points), heightM: building.heightM }))
+              : [],
+            water: showWater
+              ? mapFeatures.water.map((body) => ({ ring: toLocal(body.points), closed: body.closed, widthM: body.widthM }))
+              : [],
+          }
+        : undefined
+
       setProgress({ label: 'Fetching elevation', pct: 8 })
       const source = await fetchHeightSource(
         { minLat: southWest.lat, minLon: southWest.lon, maxLat: northEast.lat, maxLon: northEast.lon },
@@ -227,6 +325,7 @@ export default function App() {
           heightAt: (x, y) => heightAtLocal(source, projection, x, y),
           options,
           selection: crop,
+          features: featureInput,
         },
         (stage, done) => setProgress({ label: stage, pct: 40 + done * 58 }),
       )
@@ -239,17 +338,35 @@ export default function App() {
     } finally {
       setBusy(false)
     }
-  }, [parsed, selection, options])
+  }, [parsed, selection, options, showBuildings, showWater])
 
-  const download = (kind: 'terrain' | 'trail' | 'both') => {
+  const download = (kind: 'terrain' | 'trail' | 'water' | 'both') => {
     if (!result || !parsed) return
+    const mesh = kind === 'both' ? result.combined : result[kind]
+    if (!mesh) return
     const base = slug(parsed.name)
-    const mesh = kind === 'terrain' ? result.terrain : kind === 'trail' ? result.trail : result.combined
     downloadBuffer(meshToBinaryStl(mesh, `${base}-${kind}`), `${base}-${kind}.stl`)
   }
 
   const areaLabel = selection ? formatKm(selection.groundWidthM) : '—'
   const scaleLabel = selection ? `1 : ${Math.round((selection.groundWidthM * 1000) / options.widthMm).toLocaleString()}` : '—'
+  const featureNote =
+    !selection || (!showBuildings && !showWater)
+      ? 'Buildings and water come from OpenStreetMap; switch them on to include them.'
+      : featureStatus === 'loading'
+        ? 'Reading OpenStreetMap for this crop…'
+        : featureStatus === 'error'
+          ? 'OpenStreetMap is not answering, so the model would carry terrain and trail only.'
+          : features && !features.buildingsSupported
+            ? `Buildings are only available up to about 10 km across; at this size the model carries ${features.water.length} water features.`
+            : features && features.buildings.length === 0 && features.water.length === 0
+              ? 'No buildings or water are mapped inside this crop.'
+              : features
+                ? `${features.buildings.length} buildings and ${features.water.length} water features, from OpenStreetMap${features.truncated ? ' (capped for speed)' : ''}.`
+                : 'Buildings and water come from OpenStreetMap.'
+  const featureSummary = features
+    ? `${features.buildings.length} buildings · ${features.water.length} water`
+    : `${areaLabel} covered · ${scaleLabel}`
 
   return (
     <div
@@ -275,6 +392,9 @@ export default function App() {
           selection={selection}
           basemap={basemap}
           showRoute={showRoute}
+          features={featureGeoJson}
+          showBuildings={showBuildings}
+          showWater={showWater}
           focusSignal={focus}
           flyTo={flyTo}
           onChange={setSelection}
@@ -399,10 +519,9 @@ export default function App() {
             </div>
           </Section>
 
-          <Section title="Map features" open summary={`${areaLabel} covered · ${scaleLabel}`}>
+          <Section title="Map features" open summary={featureSummary}>
             <p className="note">
-              This crop covers {areaLabel} of ground at {scaleLabel}. Buildings and roads are not modelled yet, so the
-              terrain carries the map and the trail piece gives it the route.
+              This crop covers {areaLabel} of ground at {scaleLabel}. {featureNote}
             </p>
             <div className="field">
               <div className="field-head">
@@ -424,6 +543,8 @@ export default function App() {
             </div>
             <div className="toggle-list">
               <ToggleRow label="Terrain" checked={showTerrain} onChange={setShowTerrain} />
+              <ToggleRow label="Buildings" checked={showBuildings} onChange={setShowBuildings} />
+              <ToggleRow label="Water" checked={showWater} onChange={setShowWater} />
               <ToggleRow label="Trail piece" checked={showTrail} onChange={setShowTrail} />
               <ToggleRow label="Route line" checked={showRoute} onChange={setShowRoute} />
             </div>
@@ -493,10 +614,22 @@ export default function App() {
             <button type="button" className="pill cta" onClick={() => download('trail')}>
               Trail STL
             </button>
+            {result.water && (
+              <button type="button" className="pill cta" onClick={() => download('water')}>
+                Water STL
+              </button>
+            )}
           </header>
           <div className="overlay-body">
             <div className="canvas-card">
-              <Viewer terrain={result.terrain} trail={result.trail} showTerrain={showTerrain} showTrail={showTrail} />
+              <Viewer
+                terrain={result.terrain}
+                trail={result.trail}
+                water={result.water}
+                showTerrain={showTerrain}
+                showTrail={showTrail}
+                showWater={showWater}
+              />
             </div>
             <aside className="side-card">
               <h2>Model</h2>
@@ -535,6 +668,20 @@ export default function App() {
                   <dt>Slot clearance</dt>
                   <dd>{result.stats.minClearanceMm.toFixed(2)} mm</dd>
                 </div>
+                {result.stats.buildingCount > 0 && (
+                  <div>
+                    <dt>Buildings</dt>
+                    <dd>{result.stats.buildingCount.toLocaleString()} footprints</dd>
+                  </div>
+                )}
+                {result.stats.waterCount > 0 && (
+                  <div>
+                    <dt>Water piece</dt>
+                    <dd>
+                      {result.stats.waterCount} bodies · {formatVolume(result.stats.waterVolumeMm3)}
+                    </dd>
+                  </div>
+                )}
               </dl>
               {result.warnings.length > 0 && (
                 <ul className="warnings">
@@ -550,6 +697,11 @@ export default function App() {
                 <button type="button" onClick={() => download('trail')}>
                   Download trail STL
                 </button>
+                {result.water && (
+                  <button type="button" onClick={() => download('water')}>
+                    Download water STL
+                  </button>
+                )}
                 <button type="button" onClick={() => download('both')}>
                   Both in one STL
                 </button>

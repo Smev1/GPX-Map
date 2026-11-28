@@ -11,7 +11,7 @@ import { MeshBuilder, type SolidMesh } from './mesh'
 import type { Pt } from './projection'
 import type { MultiPoly } from './ribbon'
 import type { Shape } from './mask'
-import { extrudePolygon, intersectMesh, subtractMesh } from './booleans'
+import { extrudePolygon, intersectMesh, subtractMesh, subtractMeshes, unionMeshes } from './booleans'
 
 export interface TerrainSpec {
   n: number
@@ -106,6 +106,10 @@ export interface TerrainSolidOptions extends TerrainSpec {
   shape: Shape
   /** exact model outline in mm, centred on the origin */
   shapePolygonMm: Pt[]
+  /** solids grown out of the terrain (buildings) */
+  additions?: SolidMesh[]
+  /** cutters applied before the slot (water pockets) */
+  cuts?: SolidMesh[]
   slot?: {
     polygons: MultiPoly
     /** absolute z of the slot floor; -Infinity means cut right through the base */
@@ -126,6 +130,14 @@ export async function buildTerrainSolid(options: TerrainSolidOptions): Promise<S
   if (options.shape !== 'square') {
     const cutter = await extrudePolygon([options.shapePolygonMm.map((p) => [p.x, p.y] as [number, number])], -1, zMax)
     solid = await intersectMesh(solid, cutter)
+  }
+
+  if (options.additions && options.additions.length > 0) {
+    solid = await unionMeshes([solid, ...options.additions])
+  }
+
+  if (options.cuts && options.cuts.length > 0) {
+    solid = await subtractMeshes([solid, ...options.cuts])
   }
 
   if (options.slot && options.slot.polygons.length > 0) {
