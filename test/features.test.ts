@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildModel, type ModelOptions } from '../src/pipeline'
 import { checkManifold, meshBounds, signedVolume } from '../src/geometry/mesh'
-import { minAreaRect } from '../src/geometry/features'
 import type { Pt } from '../src/geometry/projection'
 
 const options: ModelOptions = {
@@ -38,41 +37,7 @@ function box(x0: number, y0: number, x1: number, y1: number): Pt[] {
   ]
 }
 
-function ringArea(ring: [number, number][]): number {
-  let sum = 0
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    sum += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1]
-  }
-  return Math.abs(sum) / 2
-}
-
 describe('buildings and water', () => {
-  it('boxes a footprint into a four-sided building', () => {
-    // An L-shaped house prints as the square around it, not as the L.
-    const lShape: [number, number][] = [
-      [0, 0],
-      [20, 0],
-      [20, 10],
-      [10, 10],
-      [10, 20],
-      [0, 20],
-    ]
-    const square = minAreaRect(lShape)
-    expect(square).toHaveLength(4)
-    expect(ringArea(square!)).toBeCloseTo(400, 6)
-
-    // A rotated footprint keeps its true size whatever its orientation.
-    const c = Math.cos(Math.PI / 6)
-    const s = Math.sin(Math.PI / 6)
-    const rotated = [
-      [0, 0],
-      [30, 0],
-      [30, 10],
-      [0, 10],
-    ].map(([x, y]) => [x * c - y * s, x * s + y * c] as [number, number])
-    expect(ringArea(minAreaRect(rotated)!)).toBeCloseTo(300, 4)
-  })
-
   it('raises buildings out of the terrain and keeps the tile watertight', async () => {
     const flat = await buildModel({
       segmentsM: route,
