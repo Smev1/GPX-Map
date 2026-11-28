@@ -7,9 +7,11 @@ interface ViewerProps {
   terrain: SolidMesh | null
   trail: SolidMesh | null
   water: SolidMesh | null
+  nature: SolidMesh | null
   showTerrain: boolean
   showTrail: boolean
   showWater: boolean
+  showNature: boolean
 }
 
 interface SceneState {
@@ -47,7 +49,7 @@ function frame(content: THREE.Group, camera: THREE.PerspectiveCamera, controls: 
   controls.update()
 }
 
-export function Viewer({ terrain, trail, water, showTerrain, showTrail, showWater }: ViewerProps) {
+export function Viewer({ terrain, trail, water, nature, showTerrain, showTrail, showWater, showNature }: ViewerProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef<SceneState | null>(null)
 
@@ -139,21 +141,29 @@ export function Viewer({ terrain, trail, water, showTerrain, showTrail, showWate
     const terrainMesh = terrain ? buildMesh(terrain, '#b3c4aa', 'terrain') : null
     const trailMesh = trail ? buildMesh(trail, '#c9622f', 'trail') : null
     const waterMesh = water ? buildMesh(water, '#7fa8c4', 'water') : null
+    const natureMesh = nature ? buildMesh(nature, '#7f9e63', 'nature') : null
     if (terrainMesh) state.content.add(terrainMesh)
+    if (natureMesh) state.content.add(natureMesh)
     if (trailMesh) state.content.add(trailMesh)
     if (waterMesh) state.content.add(waterMesh)
 
     if (state.content.children.length === 0) return
     frame(state.content, state.camera, state.controls)
-  }, [terrain, trail, water])
+  }, [terrain, trail, water, nature])
 
   useEffect(() => {
     const state = stateRef.current
     if (!state) return
+    const visible: Record<string, boolean> = {
+      terrain: showTerrain,
+      trail: showTrail,
+      water: showWater,
+      nature: showNature,
+    }
     state.content.children.forEach((child) => {
-      child.visible = child.name === 'trail' ? showTrail : child.name === 'water' ? showWater : showTerrain
+      child.visible = visible[child.name] ?? showTerrain
     })
-  }, [showTerrain, showTrail, showWater, terrain, trail, water])
+  }, [showTerrain, showTrail, showWater, showNature, terrain, trail, water, nature])
 
   return <div className="viewer" ref={hostRef} />
 }

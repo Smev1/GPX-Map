@@ -119,4 +119,93 @@ describe('buildings and water', () => {
     expect(plate.depth).toBeGreaterThan(8)
     expect(plate.depth).toBeLessThan(11)
   })
+
+  it('drops a green plate into a shallower pocket than water', async () => {
+    const model = await buildModel({
+      segmentsM: route,
+      heightAt: () => 100,
+      options,
+      selection: crop,
+      features: {
+        nature: [{ ring: box(-80, 40, -60, 60) }],
+        water: [{ ring: box(60, -80, 80, -60), closed: true }],
+      },
+    })
+
+    expect(model.nature).not.toBeNull()
+    expect(model.stats.natureCount).toBe(1)
+    expect(checkManifold(model.nature!).ok).toBe(true)
+
+    // 20 m across at 0.5 mm/m, inset 0.15 mm a side, 0.45 mm thick (0.6 deep, 0.15 rim).
+    const side = 20 * 0.5 - 0.3
+    expect(signedVolume(model.nature!)).toBeCloseTo(side * side * 0.45, 1)
+    expect(meshBounds(model.nature!).maxZ).toBeCloseTo(3 - 0.15, 2)
+    // Green is 0.6 mm deep against water's 0.8, so its plate reaches higher than the water's.
+    expect(meshBounds(model.nature!).minZ).toBeGreaterThan(meshBounds(model.water!).minZ)
+  })
+
+  it('clips green back to the shore of a lake inside a park', async () => {
+    const park = [{ ring: box(-80, 40, -40, 60) }]
+    const lake = [{ ring: box(-60, 40, -40, 60), closed: true }]
+    const withLake = await buildModel({
+      segmentsM: route,
+      heightAt: () => 100,
+      options,
+      selection: crop,
+      features: { nature: park, water: lake },
+    })
+    const withoutLake = await buildModel({
+      segmentsM: route,
+      heightAt: () => 100,
+      options,
+      selection: crop,
+      features: { nature: park },
+    })
+
+    expect(checkManifold(withLake.nature!).ok).toBe(true)
+    // The lake covers half the park, so about half the green plate is left.
+    const full = signedVolume(withoutLake.nature!)
+    expect(signedVolume(withLake.nature!)).toBeGreaterThan(full * 0.45)
+    expect(signedVolume(withLake.nature!)).toBeLessThan(full * 0.55)
+
+    // Nothing of the green plate stands where the water pocket was cut (x > -30 mm).
+    expect(meshBounds(withLake.nature!).maxX).toBeLessThan(-30)
+    // The water plate still fills the lake on its own.
+    expect(meshBounds(withLake.water!).minX).toBeCloseTo(-30 + 0.15, 1)
+  })
+
+  it('carves streets into the terrain without opening the base', async () => {
+    const flat = await buildModel({
+      segmentsM: route,
+      heightAt: () => 100,
+      options,
+      selection: crop,
+    })
+    const withStreets = await buildModel({
+      segmentsM: route,
+      heightAt: () => 100,
+      options,
+      selection: crop,
+      features: {
+        roads: [
+          {
+            points: [
+              { x: 0, y: -90 },
+              { x: 0, y: 90 },
+            ],
+            widthM: 20,
+          },
+        ],
+      },
+    })
+
+    expect(checkManifold(withStreets.terrain).ok).toBe(true)
+    expect(withStreets.stats.roadCount).toBeGreaterThanOrEqual(1)
+
+    // 80 mm long, 10 mm wide, 0.4 mm deep — a shallow groove, not a trench.
+    const removed = signedVolume(flat.terrain) - signedVolume(withStreets.terrain)
+    expect(removed).toBeGreaterThan(200)
+    expect(removed).toBeLessThan(900)
+    expect(meshBounds(withStreets.terrain).minZ).toBeCloseTo(0, 6)
+  })
 })

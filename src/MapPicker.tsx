@@ -20,9 +20,17 @@ interface MapPickerProps {
   basemap: Basemap
   showRoute: boolean
   /** OpenStreetMap footprints for the crop, drawn under the crop box */
-  features: { buildings: GeoJSON.FeatureCollection; water: GeoJSON.FeatureCollection; waterLines: GeoJSON.FeatureCollection } | null
+  features: {
+    buildings: GeoJSON.FeatureCollection
+    water: GeoJSON.FeatureCollection
+    waterLines: GeoJSON.FeatureCollection
+    roads: GeoJSON.FeatureCollection
+    nature: GeoJSON.FeatureCollection
+  } | null
   showBuildings: boolean
   showWater: boolean
+  showRoads: boolean
+  showNature: boolean
   /** bump to recentre the map on the current selection */
   focusSignal?: number
   /** request to fly the map somewhere (place search) */
@@ -87,6 +95,8 @@ export function MapPicker({
   features,
   showBuildings,
   showWater,
+  showRoads,
+  showNature,
   focusSignal = 0,
   flyTo = null,
   onChange,
@@ -100,8 +110,8 @@ export function MapPicker({
   const hovering = useRef(false)
   const routeKmCache = useRef<{ track: LatLonPoint[][] | null; km: number }>({ track: null, km: 0 })
 
-  const latest = useRef({ track, shape, selection, basemap, showRoute, features, showBuildings, showWater, onChange })
-  latest.current = { track, shape, selection, basemap, showRoute, features, showBuildings, showWater, onChange }
+  const latest = useRef({ track, shape, selection, basemap, showRoute, features, showBuildings, showWater, showRoads, showNature, onChange })
+  latest.current = { track, shape, selection, basemap, showRoute, features, showBuildings, showWater, showRoads, showNature, onChange }
 
   const syncRef = useRef<() => void>(() => {})
 
@@ -122,6 +132,8 @@ export function MapPicker({
     if (!map.getSource('features-water')) map.addSource('features-water', { type: 'geojson', data: EMPTY_CROP })
     if (!map.getSource('features-water-line'))
       map.addSource('features-water-line', { type: 'geojson', data: EMPTY_ROUTE })
+    if (!map.getSource('features-roads')) map.addSource('features-roads', { type: 'geojson', data: EMPTY_ROUTE })
+    if (!map.getSource('features-nature')) map.addSource('features-nature', { type: 'geojson', data: EMPTY_CROP })
 
     if (!map.getLayer('crop-fill')) {
       map.addLayer({
@@ -141,26 +153,22 @@ export function MapPicker({
       })
     }
     // Feature fills sit under the crop box so the box outline and route stay readable.
-    if (!map.getLayer('features-buildings')) {
+    // Green goes lowest, then buildings, then water over both.
+    const featureFills = [
+      { id: 'features-buildings', color: '#b9ada1', opacity: 0.55, before: 'crop-line' },
+      { id: 'features-water', color: '#8bb4cc', opacity: 0.75, before: 'crop-line' },
+      { id: 'features-nature', color: '#a7c48f', opacity: 0.55, before: 'features-buildings' },
+    ] as const
+    for (const fill of featureFills) {
+      if (map.getLayer(fill.id)) continue
       map.addLayer(
         {
-          id: 'features-buildings',
+          id: fill.id,
           type: 'fill',
-          source: 'features-buildings',
-          paint: { 'fill-color': '#b9ada1', 'fill-opacity': 0.55 },
+          source: fill.id,
+          paint: { 'fill-color': fill.color, 'fill-opacity': fill.opacity },
         },
-        'crop-line',
-      )
-    }
-    if (!map.getLayer('features-water')) {
-      map.addLayer(
-        {
-          id: 'features-water',
-          type: 'fill',
-          source: 'features-water',
-          paint: { 'fill-color': '#8bb4cc', 'fill-opacity': 0.75 },
-        },
-        'crop-line',
+        fill.before,
       )
     }
     if (!map.getLayer('features-water-line')) {
@@ -171,6 +179,22 @@ export function MapPicker({
           source: 'features-water-line',
           layout: { 'line-join': 'round', 'line-cap': 'round' },
           paint: { 'line-color': '#8bb4cc', 'line-width': 3, 'line-opacity': 0.85 },
+        },
+        'crop-line',
+      )
+    }
+    if (!map.getLayer('features-roads')) {
+      map.addLayer(
+        {
+          id: 'features-roads',
+          type: 'line',
+          source: 'features-roads',
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#8d8478',
+            'line-opacity': 0.8,
+            'line-width': ['interpolate', ['linear'], ['get', 'widthM'], 7, 0.7, 24, 2.6],
+          },
         },
         'crop-line',
       )
@@ -211,10 +235,20 @@ export function MapPicker({
     const buildingsSource = map.getSource('features-buildings') as maplibregl.GeoJSONSource | undefined
     const waterSource = map.getSource('features-water') as maplibregl.GeoJSONSource | undefined
     const waterLineSource = map.getSource('features-water-line') as maplibregl.GeoJSONSource | undefined
-    const { features: mapFeatures, showBuildings: withBuildings, showWater: withWater } = latest.current
+    const roadsSource = map.getSource('features-roads') as maplibregl.GeoJSONSource | undefined
+    const natureSource = map.getSource('features-nature') as maplibregl.GeoJSONSource | undefined
+    const {
+      features: mapFeatures,
+      showBuildings: withBuildings,
+      showWater: withWater,
+      showRoads: withRoads,
+      showNature: withNature,
+    } = latest.current
     buildingsSource?.setData(withBuildings && mapFeatures ? mapFeatures.buildings : EMPTY_CROP)
     waterSource?.setData(withWater && mapFeatures ? mapFeatures.water : EMPTY_CROP)
     waterLineSource?.setData(withWater && mapFeatures ? mapFeatures.waterLines : EMPTY_ROUTE)
+    roadsSource?.setData(withRoads && mapFeatures ? mapFeatures.roads : EMPTY_ROUTE)
+    natureSource?.setData(withNature && mapFeatures ? mapFeatures.nature : EMPTY_CROP)
 
     const lines = withRoute ? segments.filter((s) => s.length > 1) : []
     routeSource?.setData({
@@ -462,7 +496,7 @@ export function MapPicker({
 
   useEffect(() => {
     syncRef.current()
-  }, [track, shape, selection, showRoute, features, showBuildings, showWater])
+  }, [track, shape, selection, showRoute, features, showBuildings, showWater, showRoads, showNature])
 
   // Only a new route re-frames the viewport, never a selection change.
   useEffect(() => {

@@ -6,6 +6,7 @@ import { prepareRoute } from './geometry/route'
 import { heightAtLocal } from './geometry/heightmap'
 import { fetchHeightSource } from './io/terrarium'
 import { meshToBinaryStl, downloadBuffer } from './io/stl'
+import { meshesTo3mf } from './io/threemf'
 import { buildModel, computeLayout, type ModelOptions, type ModelResult } from './pipeline'
 import type { Shape } from './geometry/mask'
 import { clampGroundWidth, fitSelectionToTrack, requiredWidthAround, type MapSelection } from './selection'
@@ -56,6 +57,33 @@ function formatKm(meters: number): string {
   return `${(meters / 1000).toFixed(meters % 1000 === 0 ? 0 : 1)} km`
 }
 
+interface FeatureNoteInput {
+  selection: MapSelection | null
+  features: OsmFeatures | null
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  showBuildings: boolean
+  showWater: boolean
+  showRoads: boolean
+  showNature: boolean
+}
+
+const FEATURES_OFF = 'Buildings, streets, woods and water come from OpenStreetMap; switch them on to include them.'
+
+function featureNoteFor({ selection, features, status, showBuildings, showWater, showRoads, showNature }: FeatureNoteInput): string {
+  if (!selection || (!showBuildings && !showWater && !showRoads && !showNature)) return FEATURES_OFF
+  if (status === 'loading') return 'Reading OpenStreetMap for this crop…'
+  if (status === 'error') return 'OpenStreetMap is not answering, so the model would carry terrain and trail only.'
+  if (!features) return FEATURES_OFF
+  if (!features.detailSupported) {
+    return `Buildings, streets and woods are only available up to about 10 km across; at this size the model carries ${features.water.length} water features.`
+  }
+  const { buildings, roads, nature, water } = features
+  if (buildings.length + roads.length + nature.length + water.length === 0) {
+    return 'Nothing from OpenStreetMap is mapped inside this crop.'
+  }
+  return `${buildings.length} buildings, ${roads.length} streets, ${nature.length} green areas and ${water.length} water features, from OpenStreetMap${features.truncated ? ' (capped for speed)' : ''}.`
+}
+
 function shapeIcon(shape: Shape) {
   if (shape === 'circle') return <CircleIcon />
   if (shape === 'hexagon') return <HexIcon />
@@ -75,6 +103,8 @@ export default function App() {
   const [showRoute, setShowRoute] = useState(true)
   const [showBuildings, setShowBuildings] = useState(true)
   const [showWater, setShowWater] = useState(true)
+  const [showRoads, setShowRoads] = useState(true)
+  const [showNature, setShowNature] = useState(true)
   const [features, setFeatures] = useState<OsmFeatures | null>(null)
   const [featureStatus, setFeatureStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [basemap, setBasemap] = useState<Basemap>('light')
@@ -116,7 +146,7 @@ export default function App() {
     ? `${selection.lat.toFixed(4)},${selection.lon.toFixed(4)},${Math.round(selection.groundWidthM / 20)}`
     : ''
   useEffect(() => {
-    if (!selection || (!showBuildings && !showWater)) {
+    if (!selection || (!showBuildings && !showWater && !showRoads && !showNature)) {
       setFeatures(null)
       setFeatureStatus('idle')
       return
@@ -141,7 +171,7 @@ export default function App() {
       controller.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [featureKey, showBuildings, showWater])
+  }, [featureKey, showBuildings, showWater, showRoads, showNature])
 
   const trackLines = useMemo(
     () => (parsed ? parsed.segments.map((segment) => segment.map((p) => ({ lat: p.lat, lon: p.lon }))) : []),
@@ -173,6 +203,20 @@ export default function App() {
             properties: {},
             geometry: { type: 'LineString', coordinates: body.points },
           })) as GeoJSON.Feature[],
+      } as GeoJSON.FeatureCollection,
+      roads: {
+        type: 'FeatureCollection',
+        features: features.roads.map((road) => ({
+          type: 'Feature',
+          properties: { widthM: road.widthM },
+          geometry: { type: 'LineString', coordinates: road.points },
+        })) as GeoJSON.Feature[],
+      } as GeoJSON.FeatureCollection,
+      nature: {
+        type: 'FeatureCollection',
+        features: features.nature.map((area) =>
+          polygon(area.points),
+        ),
       } as GeoJSON.FeatureCollection,
     }
   }, [features])
@@ -264,6 +308,8 @@ export default function App() {
     setShowRoute(true)
     setShowBuildings(true)
     setShowWater(true)
+    setShowRoads(true)
+    setShowNature(true)
     setError(null)
     if (parsed) {
       setSelection(fitSelectionToTrack(parsed.segments.flat(), DEFAULTS.shape, DEFAULTS.paddingPct))
@@ -290,7 +336,7 @@ export default function App() {
       // Overpass answers from a per-box cache, so re-asking here is cheap and
       // guarantees the geometry matches the crop the model is built from.
       let mapFeatures: OsmFeatures | null = null
-      if (showBuildings || showWater) {
+      if (showBuildings || showWater || showRoads || showNature) {
         setProgress({ label: 'Reading OpenStreetMap', pct: 5 })
         mapFeatures = await fetchOsmFeatures(boundsFor(selection)).catch(() => null)
         if (!mapFeatures) setError('OpenStreetMap data could not be loaded — building the terrain and trail only.')
@@ -305,6 +351,10 @@ export default function App() {
             water: showWater
               ? mapFeatures.water.map((body) => ({ ring: toLocal(body.points), closed: body.closed, widthM: body.widthM }))
               : [],
+            roads: showRoads
+              ? mapFeatures.roads.map((road) => ({ points: toLocal(road.points), widthM: road.widthM }))
+              : [],
+            nature: showNature ? mapFeatures.nature.map((area) => ({ ring: toLocal(area.points) })) : [],
           }
         : undefined
 
@@ -338,9 +388,9 @@ export default function App() {
     } finally {
       setBusy(false)
     }
-  }, [parsed, selection, options, showBuildings, showWater])
+  }, [parsed, selection, options, showBuildings, showWater, showRoads, showNature])
 
-  const download = (kind: 'terrain' | 'trail' | 'water' | 'both') => {
+  const download = (kind: 'terrain' | 'trail' | 'water' | 'nature' | 'both') => {
     if (!result || !parsed) return
     const mesh = kind === 'both' ? result.combined : result[kind]
     if (!mesh) return
@@ -348,24 +398,31 @@ export default function App() {
     downloadBuffer(meshToBinaryStl(mesh, `${base}-${kind}`), `${base}-${kind}.stl`)
   }
 
+  const download3mf = () => {
+    if (!result || !parsed) return
+    const parts = [
+      { name: 'Terrain', mesh: result.terrain, color: '#b3c4aa' },
+      { name: 'Trail', mesh: result.trail, color: '#c9622f' },
+    ]
+    if (result.water) parts.push({ name: 'Water', mesh: result.water, color: '#7fa8c4' })
+    if (result.nature) parts.push({ name: 'Green', mesh: result.nature, color: '#7f9e63' })
+    const base = slug(parsed.name)
+    downloadBuffer(meshesTo3mf(parts, parsed.name), `${base}.3mf`, 'model/3mf')
+  }
+
   const areaLabel = selection ? formatKm(selection.groundWidthM) : '—'
   const scaleLabel = selection ? `1 : ${Math.round((selection.groundWidthM * 1000) / options.widthMm).toLocaleString()}` : '—'
-  const featureNote =
-    !selection || (!showBuildings && !showWater)
-      ? 'Buildings and water come from OpenStreetMap; switch them on to include them.'
-      : featureStatus === 'loading'
-        ? 'Reading OpenStreetMap for this crop…'
-        : featureStatus === 'error'
-          ? 'OpenStreetMap is not answering, so the model would carry terrain and trail only.'
-          : features && !features.buildingsSupported
-            ? `Buildings are only available up to about 10 km across; at this size the model carries ${features.water.length} water features.`
-            : features && features.buildings.length === 0 && features.water.length === 0
-              ? 'No buildings or water are mapped inside this crop.'
-              : features
-                ? `${features.buildings.length} buildings and ${features.water.length} water features, from OpenStreetMap${features.truncated ? ' (capped for speed)' : ''}.`
-                : 'Buildings and water come from OpenStreetMap.'
+  const featureNote = featureNoteFor({
+    selection,
+    features,
+    status: featureStatus,
+    showBuildings,
+    showWater,
+    showRoads,
+    showNature,
+  })
   const featureSummary = features
-    ? `${features.buildings.length} buildings · ${features.water.length} water`
+    ? `${features.buildings.length} buildings · ${features.roads.length} streets · ${features.nature.length} green · ${features.water.length} water`
     : `${areaLabel} covered · ${scaleLabel}`
 
   return (
@@ -395,6 +452,8 @@ export default function App() {
           features={featureGeoJson}
           showBuildings={showBuildings}
           showWater={showWater}
+          showRoads={showRoads}
+          showNature={showNature}
           focusSignal={focus}
           flyTo={flyTo}
           onChange={setSelection}
@@ -544,6 +603,8 @@ export default function App() {
             <div className="toggle-list">
               <ToggleRow label="Terrain" checked={showTerrain} onChange={setShowTerrain} />
               <ToggleRow label="Buildings" checked={showBuildings} onChange={setShowBuildings} />
+              <ToggleRow label="Streets" checked={showRoads} onChange={setShowRoads} />
+              <ToggleRow label="Green areas" checked={showNature} onChange={setShowNature} />
               <ToggleRow label="Water" checked={showWater} onChange={setShowWater} />
               <ToggleRow label="Trail piece" checked={showTrail} onChange={setShowTrail} />
               <ToggleRow label="Route line" checked={showRoute} onChange={setShowRoute} />
@@ -619,6 +680,14 @@ export default function App() {
                 Water STL
               </button>
             )}
+            {result.nature && (
+              <button type="button" className="pill cta" onClick={() => download('nature')}>
+                Green STL
+              </button>
+            )}
+            <button type="button" className="pill cta" onClick={download3mf}>
+              3MF
+            </button>
           </header>
           <div className="overlay-body">
             <div className="canvas-card">
@@ -626,9 +695,11 @@ export default function App() {
                 terrain={result.terrain}
                 trail={result.trail}
                 water={result.water}
+                nature={result.nature}
                 showTerrain={showTerrain}
                 showTrail={showTrail}
                 showWater={showWater}
+                showNature={showNature}
               />
             </div>
             <aside className="side-card">
@@ -674,6 +745,20 @@ export default function App() {
                     <dd>{result.stats.buildingCount.toLocaleString()} footprints</dd>
                   </div>
                 )}
+                {result.stats.roadCount > 0 && (
+                  <div>
+                    <dt>Streets</dt>
+                    <dd>{result.stats.roadCount.toLocaleString()} carved</dd>
+                  </div>
+                )}
+                {result.stats.natureCount > 0 && (
+                  <div>
+                    <dt>Green areas</dt>
+                    <dd>
+                      {result.stats.natureCount} areas · {formatVolume(result.stats.natureVolumeMm3)}
+                    </dd>
+                  </div>
+                )}
                 {result.stats.waterCount > 0 && (
                   <div>
                     <dt>Water piece</dt>
@@ -702,8 +787,16 @@ export default function App() {
                     Download water STL
                   </button>
                 )}
+                {result.nature && (
+                  <button type="button" onClick={() => download('nature')}>
+                    Download green areas STL
+                  </button>
+                )}
                 <button type="button" onClick={() => download('both')}>
                   Both in one STL
+                </button>
+                <button type="button" onClick={download3mf}>
+                  Download 3MF for colour printing
                 </button>
               </div>
             </aside>

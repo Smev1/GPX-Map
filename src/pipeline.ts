@@ -58,9 +58,11 @@ export interface ModelStats {
   routeLengthMm: number
   minClearanceMm: number
   buildingCount: number
+  roadCount: number
   waterCount: number
-  waterTriangles: number
   waterVolumeMm3: number
+  natureCount: number
+  natureVolumeMm3: number
 }
 
 export interface ModelResult {
@@ -68,6 +70,8 @@ export interface ModelResult {
   trail: SolidMesh
   /** separate water part, printed in its own colour; null when none is in the crop */
   water: SolidMesh | null
+  /** separate landcover part (woods, parks, green); null when none is in the crop */
+  nature: SolidMesh | null
   combined: SolidMesh
   stats: ModelStats
   warnings: string[]
@@ -76,6 +80,17 @@ export interface ModelResult {
 }
 
 export type ProgressFn = (stage: string, done: number) => void
+
+/** Throw unless the solid is closed; returns its triangle count. */
+function assertWatertight(mesh: SolidMesh, label: string): number {
+  const report = checkManifold(mesh)
+  if (!report.ok) {
+    throw new Error(
+      `${label} is not watertight (${report.boundaryEdges} boundary, ${report.nonManifoldEdges} non-manifold, ${report.flippedEdges} flipped, ${report.degenerateTriangles} degenerate)`,
+    )
+  }
+  return report.triangles
+}
 
 /** A manually chosen crop: centre and ground width, in local metres. */
 export interface LayoutOverride {
@@ -122,6 +137,9 @@ export interface BuildInput {
   features?: {
     buildings?: { ring: Pt[]; heightM: number }[]
     water?: { ring: Pt[]; closed: boolean; widthM?: number }[]
+    /** closed landcover rings: woods, parks, open green */
+    nature?: { ring: Pt[] }[]
+    roads?: { points: Pt[]; widthM: number }[]
   }
 }
 
@@ -231,6 +249,8 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     }
   }
 
+  const natureBodiesMm: Pt[][] = (input.features?.nature ?? []).map((body) => body.ring.map(toMm))
+
   const sampler = surfaceSampler(terrainSpec)
   const featureSolids = await buildFeatures({
     terrain: terrainSpec,
@@ -240,6 +260,11 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
       heightM: building.heightM,
     })),
     water: waterBodiesMm,
+    nature: natureBodiesMm,
+    roads: (input.features?.roads ?? []).map((road) => ({
+      points: road.points.map(toMm),
+      widthM: road.widthM,
+    })),
     zMaxMm: sampler.maxZ + 1,
     mmPerM: layout.scale,
   })
@@ -276,19 +301,15 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     shape: options.shape,
     shapePolygonMm: layout.shapePolygonMm,
     additions: featureSolids.buildings,
-    cuts: featureSolids.waterCuts,
+    cuts: featureSolids.cuts,
     slot: { polygons: slotPolygons, floorMm, through },
   })
 
   const water = featureSolids.water.length > 0 ? mergeMeshes(featureSolids.water) : null
-  if (water) {
-    const waterCheck = checkManifold(water)
-    if (!waterCheck.ok) {
-      throw new Error(
-        `Water piece is not watertight (${waterCheck.boundaryEdges} boundary, ${waterCheck.nonManifoldEdges} non-manifold, ${waterCheck.flippedEdges} flipped, ${waterCheck.degenerateTriangles} degenerate)`,
-      )
-    }
-  }
+  if (water) assertWatertight(water, 'Water piece')
+
+  const nature = featureSolids.nature.length > 0 ? mergeMeshes(featureSolids.nature) : null
+  if (nature) assertWatertight(nature, 'Green areas piece')
 
   onProgress?.('Building trail piece', 0.75)
   const trail = await buildTrailSolid({
@@ -301,18 +322,8 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
 
   // --- checks -------------------------------------------------------------
   onProgress?.('Checking the model', 0.9)
-  const terrainCheck = checkManifold(terrain)
-  if (!terrainCheck.ok) {
-    throw new Error(
-      `Terrain is not watertight (${terrainCheck.boundaryEdges} boundary, ${terrainCheck.nonManifoldEdges} non-manifold, ${terrainCheck.flippedEdges} flipped, ${terrainCheck.degenerateTriangles} degenerate)`,
-    )
-  }
-  const trailCheck = checkManifold(trail)
-  if (!trailCheck.ok) {
-    throw new Error(
-      `Trail piece is not watertight (${trailCheck.boundaryEdges} boundary, ${trailCheck.nonManifoldEdges} non-manifold, ${trailCheck.flippedEdges} flipped, ${trailCheck.degenerateTriangles} degenerate)`,
-    )
-  }
+  const terrainTriangles = assertWatertight(terrain, 'Terrain')
+  const trailTriangles = assertWatertight(trail, 'Trail piece')
 
   const fit = verifyFit(stripPolygons, slotPolygons, options.marginMm)
   if (!fit.ok) {
@@ -350,16 +361,18 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     scaleMmPerM: layout.scale,
     reliefM,
     gridN: n,
-    terrainTriangles: terrainCheck.triangles,
-    trailTriangles: trailCheck.triangles,
+    terrainTriangles,
+    trailTriangles,
     terrainVolumeMm3: signedVolume(terrain),
     trailVolumeMm3: signedVolume(trail),
     routeLengthMm,
     minClearanceMm: fit.minClearance,
     buildingCount: featureSolids.buildingCount,
+    roadCount: featureSolids.roadCount,
     waterCount: featureSolids.waterCount,
-    waterTriangles: water ? water.indices.length / 3 : 0,
     waterVolumeMm3: water ? signedVolume(water) : 0,
+    natureCount: featureSolids.natureCount,
+    natureVolumeMm3: nature ? signedVolume(nature) : 0,
   }
 
   onProgress?.('Done', 1)
@@ -367,7 +380,8 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     terrain,
     trail,
     water,
-    combined: mergeMeshes(water ? [terrain, trail, water] : [terrain, trail]),
+    nature,
+    combined: mergeMeshes([terrain, trail, ...(water ? [water] : []), ...(nature ? [nature] : [])]),
     stats,
     warnings,
     slotPolygons,

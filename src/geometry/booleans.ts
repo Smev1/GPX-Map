@@ -160,6 +160,17 @@ export async function clipRings(rings: MultiPoly, mask: MultiPoly): Promise<Mult
   return section.toPolygons() as unknown as MultiPoly
 }
 
+/** Rings with `mask` removed — a park around a lake, say. */
+export async function differenceRings(rings: MultiPoly, mask: MultiPoly): Promise<MultiPoly> {
+  const a = cleanRings(rings)
+  const b = cleanRings(mask)
+  if (a.length === 0) return []
+  if (b.length === 0) return a
+  const wasm = await initManifold()
+  const section = new wasm.CrossSection(a as never).subtract(new wasm.CrossSection(b as never))
+  return section.toPolygons() as unknown as MultiPoly
+}
+
 /** Inward (negative) or outward (positive) offset of a set of rings, in mm. */
 export async function offsetRings(rings: MultiPoly, delta: number): Promise<MultiPoly> {
   const cleaned = cleanRings(rings)

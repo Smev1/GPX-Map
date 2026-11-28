@@ -29,11 +29,20 @@ export interface OsmBuilding extends OsmPath {
   heightM: number
 }
 
+/** A street centreline and the width its carriageway prints at. */
+export interface OsmRoad {
+  points: [number, number][]
+  widthM: number
+}
+
 export interface OsmFeatures {
   buildings: OsmBuilding[]
   water: OsmPath[]
-  /** the building layer only exists from z13, so wide crops cannot carry it */
-  buildingsSupported: boolean
+  roads: OsmRoad[]
+  /** woods, parks and open green, as closed rings */
+  nature: OsmPath[]
+  /** below this zoom buildings, streets and green are finer than a print resolves */
+  detailSupported: boolean
   truncated: boolean
 }
 
@@ -45,7 +54,35 @@ const MIN_BUILDING_ZOOM = 13
 const MAX_ZOOM = 14
 const MIN_WATER_AREA_M2 = 80
 const MIN_BUILDING_AREA_M2 = 12
+/** Small beds and verges fall under a printed millimetre; woods and parks do not. */
+const MIN_NATURE_AREA_M2 = 300
+const MAX_NATURE = 600
 const DEFAULT_BUILDING_HEIGHT_M = 8
+/** Printed street widths in metres, by class: carriageway plus its verges. */
+const ROAD_WIDTH_M: Record<string, number> = {
+  motorway: 24,
+  trunk: 20,
+  primary: 18,
+  secondary: 14,
+  tertiary: 12,
+  minor: 10,
+  service: 7,
+}
+const MAX_ROADS = 4000
+const MIN_ROAD_LENGTH_M = 12
+/** landcover and landuse classes that read as woodland, green or scrub. */
+const NATURE_CLASSES = new Set([
+  'wood',
+  'forest',
+  'orchard',
+  'vineyard',
+  'grass',
+  'meadow',
+  'farmland',
+  'park',
+  'recreation_ground',
+  'scrub',
+])
 
 const DEG = Math.PI / 180
 const EARTH_C = 40075016.686
@@ -93,6 +130,15 @@ function ringAreaM2(points: [number, number][]): number {
   return Math.abs(sum / 2)
 }
 
+function polylineLengthM(points: [number, number][]): number {
+  const mx = 111320 * Math.cos((points[0][1] * DEG))
+  let total = 0
+  for (let i = 1; i < points.length; i++) {
+    total += Math.hypot((points[i][0] - points[i - 1][0]) * mx, (points[i][1] - points[i - 1][1]) * 110574)
+  }
+  return total
+}
+
 function numberValue(value: MvtValue | undefined): number {
   return typeof value === 'number' ? value : 0
 }
@@ -124,6 +170,8 @@ function collect(
   bounds: GeoTile,
   buildings: OsmBuilding[],
   water: OsmPath[],
+  roads: OsmRoad[],
+  nature: OsmPath[],
 ): void {
   const overlaps = (points: [number, number][]) => {
     let minLat = Infinity
@@ -183,6 +231,46 @@ function collect(
       }
     }
   }
+
+  // Woods and open green: landcover carries most of it, landuse adds the classes
+  // (forest, meadow, farmland) that only appear there.
+  for (const name of ['landcover', 'landuse']) {
+    const greenLayer = layerByName(layers, name)
+    if (!greenLayer) continue
+    for (const feature of greenLayer.features) {
+      if (!NATURE_CLASSES.has(String(feature.tags.class ?? ''))) continue
+      for (const ring of feature.geometry) {
+        if (ring.length < 3) continue
+        const points = toLonLat(ring, z, tx, ty, greenLayer.extent)
+        if (!overlaps(points)) continue
+        const areaM2 = ringAreaM2(points)
+        if (areaM2 < MIN_NATURE_AREA_M2) continue
+        nature.push({ points, closed: true, areaM2 })
+      }
+    }
+  }
+
+  // Drivable streets only: footways and steps scale down to a hairline at print
+  // size, and tunnels would cut a channel through ground they never touch.
+  const transportLayer = layerByName(layers, 'transportation')
+  if (transportLayer && z >= MIN_BUILDING_ZOOM) {
+    for (const feature of transportLayer.features) {
+      if (feature.type !== 2) continue
+      const klass = String(feature.tags.class ?? '')
+      const widthM = ROAD_WIDTH_M[klass]
+      if (!widthM) continue
+      if (feature.tags.brunnel === 'tunnel') continue
+      const service = String(feature.tags.service ?? '')
+      if (klass === 'service' && (service === 'parking_aisle' || service === 'driveway')) continue
+      for (const line of feature.geometry) {
+        if (line.length < 2) continue
+        const points = toLonLat(line, z, tx, ty, transportLayer.extent)
+        if (!overlaps(points)) continue
+        if (polylineLengthM(points) < MIN_ROAD_LENGTH_M) continue
+        roads.push({ points, widthM })
+      }
+    }
+  }
 }
 
 let templatePromise: Promise<string> | null = null
@@ -233,6 +321,8 @@ export async function fetchOsmFeatures(bounds: GeoTile, signal?: AbortSignal): P
 
   const buildings: OsmBuilding[] = []
   const water: OsmPath[] = []
+  const roads: OsmRoad[] = []
+  const nature: OsmPath[] = []
   const truncated = coords.length > MAX_TILES
   const wanted = truncated ? coords.slice(0, MAX_TILES) : coords
 
@@ -245,21 +335,32 @@ export async function fetchOsmFeatures(bounds: GeoTile, signal?: AbortSignal): P
     }),
   )
 
-  for (const tile of tiles) collect(tile.layers, z, tile.x, tile.y, bounds, buildings, water)
+  for (const tile of tiles) collect(tile.layers, z, tile.x, tile.y, bounds, buildings, water, roads, nature)
 
-  const buildingsSupported = z >= MIN_BUILDING_ZOOM
+  const detailSupported = z >= MIN_BUILDING_ZOOM
   let capped = truncated
   if (buildings.length > MAX_BUILDINGS) {
     buildings.sort((a, b) => b.areaM2 - a.areaM2)
     buildings.length = MAX_BUILDINGS
     capped = true
   }
+  if (roads.length > MAX_ROADS) {
+    roads.length = MAX_ROADS
+    capped = true
+  }
+  if (nature.length > MAX_NATURE) {
+    nature.sort((a, b) => b.areaM2 - a.areaM2)
+    nature.length = MAX_NATURE
+    capped = true
+  }
   const features: OsmFeatures = {
-    // Below the building zoom the layer does not exist at all, which is honest:
+    // Below this zoom the building layer does not exist at all, which is honest:
     // at that scale a building is far under one printed millimetre.
-    buildings: buildingsSupported ? buildings : [],
+    buildings: detailSupported ? buildings : [],
     water,
-    buildingsSupported,
+    roads: detailSupported ? roads : [],
+    nature: detailSupported ? nature : [],
+    detailSupported,
     truncated: capped,
   }
   cache.set(key, features)

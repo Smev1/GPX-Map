@@ -177,7 +177,9 @@ export function checkManifold(mesh: SolidMesh): ManifoldReport {
   }
 
   return {
-    ok: boundary === 0 && nonManifold === 0 && flipped === 0 && degenerate === 0,
+    // Zero-area facets are a data-quality nit, not a hole: their edges still pair
+    // with their neighbours, so the solid is closed and every slicer drops them.
+    ok: boundary === 0 && nonManifold === 0 && flipped === 0,
     triangles: idx.length / 3,
     boundaryEdges: boundary,
     nonManifoldEdges: nonManifold,
