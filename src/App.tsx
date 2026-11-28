@@ -102,13 +102,16 @@ export default function App() {
     [parsed],
   )
 
-  const loadTracks = useCallback((tracks: ParsedGpx) => {
-    setParsed(tracks)
-    setError(null)
-    setResult(null)
-    setSelectionState(fitSelectionToTrack(tracks.segments.flat(), DEFAULTS.shape, DEFAULTS.paddingPct))
-    setView('map')
-  }, [])
+  const loadTracks = useCallback(
+    (tracks: ParsedGpx) => {
+      setParsed(tracks)
+      setError(null)
+      setResult(null)
+      setSelectionState(fitSelectionToTrack(tracks.segments.flat(), options.shape, options.paddingPct))
+      setView('map')
+    },
+    [options.shape, options.paddingPct],
+  )
 
   const loadFile = useCallback(
     async (file: File) => {
@@ -397,14 +400,6 @@ export default function App() {
           </Section>
 
           <Section title="Map features" open summary={`${areaLabel} covered · ${scaleLabel}`}>
-            <div className="mode-switch">
-              <button type="button" className="active">
-                Terrain Mode
-              </button>
-              <button type="button" disabled title="City Mode (buildings and roads) is not built in this version">
-                City Mode <span className="pro">PRO</span>
-              </button>
-            </div>
             <p className="note">
               This crop covers {areaLabel} of ground at {scaleLabel}. Buildings and roads are not modelled yet, so the
               terrain carries the map and the trail piece gives it the route.
@@ -594,7 +589,7 @@ function Section({ title, summary, open, onToggle, children }: SectionProps) {
     <section className="card-section">
       <button type="button" className="section-head" onClick={onToggle} disabled={!onToggle}>
         <span>{title}</span>
-        <ChevronDown className={open ? 'open' : ''} />
+        {onToggle && <ChevronDown className={open ? 'open' : ''} />}
       </button>
       {open ? <div className="section-body">{children}</div> : <p className="section-summary">{summary}</p>}
     </section>

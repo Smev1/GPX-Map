@@ -6,7 +6,7 @@ import {
   fitSelectionToTrack,
   requiredWidthAround,
   resizeFromCorner,
-  selectionCorners,
+  selectionEdgeHandles,
   selectionOutline,
 } from '../src/selection'
 import { buildModel, computeLayout, type ModelOptions } from '../src/pipeline'
@@ -47,13 +47,14 @@ describe('map selection', () => {
     expect(depth).toBeCloseTo(2000 * (Math.sqrt(3) / 2), 0)
   })
 
-  it('puts resize handles on the covered square corners', () => {
+  it('puts resize handles on the edge midpoints', () => {
     const projection = makeProjection(selection.lat, selection.lon)
-    const corners = selectionCorners(selection).map((p) => projection.toLocal(p.lat, p.lon))
-    expect(corners).toHaveLength(4)
-    for (const corner of corners) {
-      expect(Math.abs(corner.x)).toBeCloseTo(1000, 0)
-      expect(Math.abs(corner.y)).toBeCloseTo(1000, 0)
+    const handles = selectionEdgeHandles(selection).map((p) => projection.toLocal(p.lat, p.lon))
+    expect(handles).toHaveLength(4)
+    // Each handle sits on one edge: one axis at the rim, the other at the centre.
+    for (const handle of handles) {
+      expect(Math.max(Math.abs(handle.x), Math.abs(handle.y))).toBeCloseTo(1000, 0)
+      expect(Math.min(Math.abs(handle.x), Math.abs(handle.y))).toBeLessThan(1)
     }
   })
 

@@ -335,6 +335,10 @@ input {
   transition: transform 0.18s;
 }
 
+.section-head:disabled {
+  cursor: default;
+}
+
 .section-head svg.open {
   transform: rotate(180deg);
 }
@@ -350,50 +354,6 @@ input {
   flex-direction: column;
   gap: 13px;
   padding-top: 12px;
-}
-
-.mode-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 3px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: 11px;
-}
-
-.mode-switch button {
-  height: 30px;
-  border: none;
-  border-radius: 8px;
-  background: transparent;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
-
-.mode-switch button.active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-}
-
-.mode-switch button:disabled {
-  cursor: not-allowed;
-  opacity: 0.7;
-}
-
-.pro {
-  padding: 1px 5px;
-  border-radius: 5px;
-  background: #f3ded9;
-  color: #a8453a;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
 }
 
 .note {

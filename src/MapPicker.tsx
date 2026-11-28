@@ -91,7 +91,7 @@ export function MapPicker({
   const coordMarker = useRef<maplibregl.Marker | null>(null)
   const trackRef = useRef<LatLonPoint[][] | null>(null)
   const hovering = useRef(false)
-  const dragging = useRef(false)
+  const routeKmCache = useRef<{ track: LatLonPoint[][] | null; km: number }>({ track: null, km: 0 })
 
   const latest = useRef({ track, shape, selection, basemap, showRoute, onChange })
   latest.current = { track, shape, selection, basemap, showRoute, onChange }
@@ -108,6 +108,9 @@ export function MapPicker({
     if (!map.getSource('route')) map.addSource('route', { type: 'geojson', data: EMPTY_ROUTE })
     if (!map.getSource('ends')) map.addSource('ends', { type: 'geojson', data: EMPTY_ROUTE })
     if (!map.getSource('crop')) map.addSource('crop', { type: 'geojson', data: EMPTY_CROP })
+    // A polygon source gets tile-clipped and MapLibre drops corners at the seams,
+    // which draws a diagonal through the box; a closed LineString does not.
+    if (!map.getSource('crop-outline')) map.addSource('crop-outline', { type: 'geojson', data: EMPTY_CROP })
 
     if (!map.getLayer('crop-fill')) {
       map.addLayer({
@@ -121,7 +124,7 @@ export function MapPicker({
       map.addLayer({
         id: 'crop-line',
         type: 'line',
-        source: 'crop',
+        source: 'crop-outline',
         layout: { 'line-join': 'round' },
         paint: { 'line-color': '#22321f', 'line-width': 1.8, 'line-dasharray': [4, 3.2] },
       })
@@ -158,6 +161,7 @@ export function MapPicker({
     const routeSource = map.getSource('route') as maplibregl.GeoJSONSource | undefined
     const endsSource = map.getSource('ends') as maplibregl.GeoJSONSource | undefined
     const cropSource = map.getSource('crop') as maplibregl.GeoJSONSource | undefined
+    const outlineSource = map.getSource('crop-outline') as maplibregl.GeoJSONSource | undefined
 
     const lines = withRoute ? segments.filter((s) => s.length > 1) : []
     routeSource?.setData({
@@ -194,66 +198,86 @@ export function MapPicker({
     endsSource?.setData({ type: 'FeatureCollection', features: ends })
 
     if (currentSelection) {
+      const ring = ringCoords(currentSelection, currentShape)
       cropSource?.setData({
         type: 'FeatureCollection',
+        features: [{ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } }],
+      })
+      outlineSource?.setData({
+        type: 'FeatureCollection',
         features: [
-          {
-            type: 'Feature',
-            properties: {},
-            geometry: { type: 'Polygon', coordinates: [ringCoords(currentSelection, currentShape)] },
-          },
+          { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [...ring, ring[0]] } },
         ],
       })
     } else {
       cropSource?.setData(EMPTY_CROP)
+      outlineSource?.setData(EMPTY_CROP)
     }
   }
 
+  const routeKm = (track: LatLonPoint[][]) => {
+    if (routeKmCache.current.track !== track) routeKmCache.current = { track, km: trackLengthKm(track) }
+    return routeKmCache.current.km
+  }
+
+  // Markers are reused and only moved: this runs on every pointermove of a drag.
   const placeMarkers = () => {
     const map = mapRef.current
     if (!map) return
     const { selection: currentSelection } = latest.current
 
-    for (const marker of handleMarkers.current) marker.remove()
-    handleMarkers.current = []
-    badgeMarker.current?.remove()
-    badgeMarker.current = null
-    coordMarker.current?.remove()
-    coordMarker.current = null
-
-    if (!currentSelection) return
-
-    for (const corner of selectionEdgeHandles(currentSelection)) {
-      const element = document.createElement('div')
-      element.className = 'crop-handle'
-      element.addEventListener('pointerdown', (event) => beginHandleDrag(event, element))
-      const marker = new maplibregl.Marker({ element, anchor: 'center' })
-        .setLngLat([corner.lon, corner.lat])
-        .addTo(map)
-      handleMarkers.current.push(marker)
+    if (!currentSelection) {
+      for (const marker of handleMarkers.current) marker.remove()
+      handleMarkers.current = []
+      badgeMarker.current?.remove()
+      badgeMarker.current = null
+      coordMarker.current?.remove()
+      coordMarker.current = null
+      return
     }
+
+    const corners = selectionEdgeHandles(currentSelection)
+    if (handleMarkers.current.length !== corners.length) {
+      for (const marker of handleMarkers.current) marker.remove()
+      handleMarkers.current = corners.map((corner) => {
+        const element = document.createElement('div')
+        element.className = 'crop-handle'
+        element.addEventListener('pointerdown', (event) => beginHandleDrag(event, element))
+        return new maplibregl.Marker({ element, anchor: 'center' }).setLngLat([corner.lon, corner.lat]).addTo(map)
+      })
+    }
+    corners.forEach((corner, index) => handleMarkers.current[index].setLngLat([corner.lon, corner.lat]))
 
     const projection = makeProjection(currentSelection.lat, currentSelection.lon)
     const h = currentSelection.groundWidthM / 2
-    const routeKm = trackLengthKm(latest.current.track)
+    const distance = routeKm(latest.current.track)
+    const bottom = projection.toLatLon(0, -h)
+    const left = projection.toLatLon(-h, 0)
 
-    if (routeKm > 0) {
-      const bottom = projection.toLatLon(0, -h)
-      const element = document.createElement('div')
-      element.className = 'crop-badge'
-      element.innerHTML = `<span>${routeKm.toFixed(2)} km trail</span>`
-      badgeMarker.current = new maplibregl.Marker({ element, anchor: 'top' })
-        .setLngLat([bottom.lon, bottom.lat])
-        .addTo(map)
+    if (distance > 0) {
+      if (!badgeMarker.current) {
+        const element = document.createElement('div')
+        element.className = 'crop-badge'
+        badgeMarker.current = new maplibregl.Marker({ element, anchor: 'top' }).setLngLat([bottom.lon, bottom.lat]).addTo(map)
+      }
+      const element = badgeMarker.current.getElement()
+      const label = `${distance.toFixed(2)} km trail`
+      if (element.textContent !== label) element.innerHTML = `<span>${label}</span>`
+      badgeMarker.current.setLngLat([bottom.lon, bottom.lat])
+    } else if (badgeMarker.current) {
+      badgeMarker.current.remove()
+      badgeMarker.current = null
     }
 
-    const left = projection.toLatLon(-h, 0)
-    const coordEl = document.createElement('div')
-    coordEl.className = 'crop-coord'
-    coordEl.innerHTML = `<span>${currentSelection.lat.toFixed(2)}° ${currentSelection.lon.toFixed(2)}°</span>`
-    coordMarker.current = new maplibregl.Marker({ element: coordEl, anchor: 'right' })
-      .setLngLat([left.lon, left.lat])
-      .addTo(map)
+    if (!coordMarker.current) {
+      const element = document.createElement('div')
+      element.className = 'crop-coord'
+      coordMarker.current = new maplibregl.Marker({ element, anchor: 'right' }).setLngLat([left.lon, left.lat]).addTo(map)
+    }
+    const coordElement = coordMarker.current.getElement()
+    const coordLabel = `${currentSelection.lat.toFixed(2)}° ${currentSelection.lon.toFixed(2)}°`
+    if (coordElement.textContent !== coordLabel) coordElement.innerHTML = `<span>${coordLabel}</span>`
+    coordMarker.current.setLngLat([left.lon, left.lat])
   }
 
   const refresh = () => {
@@ -268,9 +292,9 @@ export function MapPicker({
     if (!map || !startSelection) return
     event.stopPropagation()
     event.preventDefault()
+    const rect = map.getContainer().getBoundingClientRect()
 
     const onMove = (moveEvent: PointerEvent) => {
-      const rect = map.getContainer().getBoundingClientRect()
       const point: [number, number] = [moveEvent.clientX - rect.left, moveEvent.clientY - rect.top]
       const lngLat = map.unproject(point)
       latest.current.onChange(
@@ -280,7 +304,6 @@ export function MapPicker({
     const onUp = () => {
       document.removeEventListener('pointermove', onMove)
       document.removeEventListener('pointerup', onUp)
-      element.releasePointerCapture?.(event.pointerId)
     }
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerup', onUp)
@@ -293,7 +316,6 @@ export function MapPicker({
 
     domDown.stopPropagation()
     domDown.preventDefault()
-    dragging.current = true
     map.dragPan.disable()
 
     const projection = makeProjection(startSelection.lat, startSelection.lon)
@@ -311,7 +333,6 @@ export function MapPicker({
       document.removeEventListener('pointermove', onMove)
       document.removeEventListener('pointerup', onUp)
       map.dragPan.enable()
-      dragging.current = false
     }
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerup', onUp)

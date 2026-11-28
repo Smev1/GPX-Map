@@ -49,32 +49,12 @@ export function selectionEdgeHandles(selection: MapSelection): { lat: number; lo
   })
 }
 
-/** Corners of the covered ground square. */
-export function selectionCorners(selection: MapSelection): { lat: number; lon: number }[] {
-  const projection = makeProjection(selection.lat, selection.lon)
-  const h = selection.groundWidthM / 2
-  return [
-    { x: -h, y: -h },
-    { x: h, y: -h },
-    { x: h, y: h },
-    { x: -h, y: h },
-  ].map((p) => {
-    const point = projection.toLatLon(p.x, p.y)
-    return { lat: point.lat, lon: point.lon }
-  })
-}
-
 /** Resize from a dragged corner: the box grows symmetrically around its centre. */
 export function resizeFromCorner(selection: MapSelection, corner: { lat: number; lon: number }): MapSelection {
   const projection = makeProjection(selection.lat, selection.lon)
   const local = projection.toLocal(corner.lat, corner.lon)
   const width = clampGroundWidth(2 * Math.max(Math.abs(local.x), Math.abs(local.y)))
   return { lat: selection.lat, lon: selection.lon, groundWidthM: width }
-}
-
-/** Move the selection by a drag in lat/lon, keeping its size. */
-export function moveSelection(selection: MapSelection, deltaLat: number, deltaLon: number): MapSelection {
-  return { lat: selection.lat + deltaLat, lon: selection.lon + deltaLon, groundWidthM: selection.groundWidthM }
 }
 
 /** Ground width the route needs to fit inside `shape`, measured from the centre. */
