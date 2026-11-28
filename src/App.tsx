@@ -40,6 +40,8 @@ const DEFAULTS: ModelOptions = {
   slotMode: 'through',
   floorMm: 0.4,
   paddingPct: 0.08,
+  roadStyle: 'indented',
+  roadMm: 0.4,
 }
 
 const SIZE_PRESETS = [500, 1000, 2000, 5000, 10000]
@@ -116,6 +118,7 @@ export default function App() {
   const [dropActive, setDropActive] = useState(false)
   const [printOpen, setPrintOpen] = useState(false)
   const [trailOpen, setTrailOpen] = useState(false)
+  const [roadsOpen, setRoadsOpen] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const flyId = useRef(0)
 
@@ -140,8 +143,8 @@ export default function App() {
     return { minLat: southWest.lat, minLon: southWest.lon, maxLat: northEast.lat, maxLon: northEast.lon }
   }
 
-  // Building and water footprints follow the crop box, debounced so dragging it
-  // does not fire a query per pointermove.
+  // Map features follow the crop box, debounced so dragging it does not fire a
+  // tile read per pointermove.
   const featureKey = selection
     ? `${selection.lat.toFixed(4)},${selection.lon.toFixed(4)},${Math.round(selection.groundWidthM / 20)}`
     : ''
@@ -333,8 +336,8 @@ export default function App() {
       const southWest = projection.toLatLon(layout.centreM.x - half, layout.centreM.y - half)
       const northEast = projection.toLatLon(layout.centreM.x + half, layout.centreM.y + half)
 
-      // Overpass answers from a per-box cache, so re-asking here is cheap and
-      // guarantees the geometry matches the crop the model is built from.
+      // The tile reader caches per box, so re-asking here is cheap and guarantees
+      // the geometry matches the crop the model is built from.
       let mapFeatures: OsmFeatures | null = null
       if (showBuildings || showWater || showRoads || showNature) {
         setProgress({ label: 'Reading OpenStreetMap', pct: 5 })
@@ -635,6 +638,34 @@ export default function App() {
               <Slider label="Shelf floor" value={options.floorMm} min={0.2} max={2} step={0.1} unit="mm" onChange={(v) => set('floorMm', v)} />
             )}
           </Section>
+
+          <Section
+            title="Streets"
+            open={roadsOpen}
+            onToggle={() => setRoadsOpen((value) => !value)}
+            summary={`${options.roadStyle === 'raised' ? 'Raised' : 'Indented'} ${options.roadMm} mm`}
+          >
+            <div className="field">
+              <span className="field-head">Street profile</span>
+              <div className="segmented">
+                <button type="button" className={options.roadStyle === 'indented' ? 'active' : ''} onClick={() => set('roadStyle', 'indented')}>
+                  Indented
+                </button>
+                <button type="button" className={options.roadStyle === 'raised' ? 'active' : ''} onClick={() => set('roadStyle', 'raised')}>
+                  Raised
+                </button>
+              </div>
+            </div>
+            <Slider
+              label={options.roadStyle === 'raised' ? 'Street height' : 'Street depth'}
+              value={options.roadMm}
+              min={0.2}
+              max={1}
+              step={0.05}
+              unit="mm"
+              onChange={(v) => set('roadMm', v)}
+            />
+          </Section>
         </div>
 
         <div className="panel-footer">
@@ -748,7 +779,9 @@ export default function App() {
                 {result.stats.roadCount > 0 && (
                   <div>
                     <dt>Streets</dt>
-                    <dd>{result.stats.roadCount.toLocaleString()} carved</dd>
+                    <dd>
+                      {result.stats.roadCount.toLocaleString()} {options.roadStyle === 'raised' ? 'raised' : 'carved'}
+                    </dd>
                   </div>
                 )}
                 {result.stats.natureCount > 0 && (

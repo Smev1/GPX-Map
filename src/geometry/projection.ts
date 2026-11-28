@@ -94,38 +94,6 @@ export function boundsOf(points: Pt[]): Bounds {
   return { minX, minY, maxX, maxY }
 }
 
-export function mergeBounds(a: Bounds, b: Bounds): Bounds {
-  return {
-    minX: Math.min(a.minX, b.minX),
-    minY: Math.min(a.minY, b.minY),
-    maxX: Math.max(a.maxX, b.maxX),
-    maxY: Math.max(a.maxY, b.maxY),
-  }
-}
-
-export function expandBounds(b: Bounds, meters: number): Bounds {
-  return {
-    minX: b.minX - meters,
-    minY: b.minY - meters,
-    maxX: b.maxX + meters,
-    maxY: b.maxY + meters,
-  }
-}
-
-export function boundsCenter(b: Bounds): Pt {
-  return { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 }
-}
-
-/** Corners of a bounds, useful for containment tests. */
-export function boundsCorners(b: Bounds): Pt[] {
-  return [
-    { x: b.minX, y: b.minY },
-    { x: b.maxX, y: b.minY },
-    { x: b.maxX, y: b.maxY },
-    { x: b.minX, y: b.maxY },
-  ]
-}
-
 /** Spherical-ish distance in metres, good enough at model scale. */
 export function distanceMeters(a: Pt, b: Pt): number {
   return Math.hypot(a.x - b.x, a.y - b.y)

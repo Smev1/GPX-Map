@@ -1,5 +1,5 @@
 /**
- * OpenStreetMap features for the crop: building footprints and water bodies.
+ * OpenStreetMap features for the crop: buildings, streets, water and green areas.
  *
  * Read from the same OpenFreeMap vector tiles the basemap draws, not from an
  * Overpass query: Overpass requires a meaningful User-Agent, which a browser page

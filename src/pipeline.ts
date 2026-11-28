@@ -11,7 +11,7 @@ import { limitSlope, sampleGrid, smoothGrid } from './geometry/heightmap'
 import { trimPolyline, ribbonQuads } from './geometry/ribbon'
 import { multiPolyArea, ringFromPoints, verifyFit, type MultiPoly } from './geometry/polygons'
 import { clipRings, unionRings } from './geometry/booleans'
-import { buildFeatures, surfaceSampler } from './geometry/features'
+import { buildFeatures, surfaceSampler, type RoadStyle } from './geometry/features'
 import { buildTerrainSolid } from './geometry/terrain'
 import { buildTrailSolid } from './geometry/trail'
 import { closeLoop } from './geometry/route'
@@ -31,6 +31,10 @@ export interface ModelOptions {
   floorMm: number
   /** extra ground beyond the route bbox, as a fraction of its width */
   paddingPct: number
+  /** streets carved into the tile or standing slightly proud of it */
+  roadStyle: RoadStyle
+  /** groove depth or ridge height, mm */
+  roadMm: number
 }
 
 export interface Layout {
@@ -49,8 +53,6 @@ export interface ModelStats {
   heightMm: number
   groundWidthM: number
   scaleMmPerM: number
-  reliefM: number
-  gridN: number
   terrainTriangles: number
   trailTriangles: number
   terrainVolumeMm3: number
@@ -265,6 +267,8 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
       points: road.points.map(toMm),
       widthM: road.widthM,
     })),
+    roadStyle: options.roadStyle,
+    roadMm: options.roadMm,
     zMaxMm: sampler.maxZ + 1,
     mmPerM: layout.scale,
   })
@@ -300,7 +304,7 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     ...terrainSpec,
     shape: options.shape,
     shapePolygonMm: layout.shapePolygonMm,
-    additions: featureSolids.buildings,
+    additions: featureSolids.additions,
     cuts: featureSolids.cuts,
     slot: { polygons: slotPolygons, floorMm, through },
   })
@@ -346,7 +350,6 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
   }
 
   const terrainBounds = meshBounds(terrain)
-  const reliefM = hMax - hMin
   if (terrainBounds.height > options.widthMm * 0.5) {
     warnings.push(
       `Model is ${terrainBounds.height.toFixed(1)} mm tall for ${options.widthMm} mm wide — lower the vertical exaggeration if that is unintended.`,
@@ -359,8 +362,6 @@ export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Pr
     heightMm: terrainBounds.height,
     groundWidthM: layout.groundWidthM,
     scaleMmPerM: layout.scale,
-    reliefM,
-    gridN: n,
     terrainTriangles,
     trailTriangles,
     terrainVolumeMm3: signedVolume(terrain),

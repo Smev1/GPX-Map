@@ -16,6 +16,8 @@ const options: ModelOptions = {
   slotMode: 'through',
   floorMm: 0.4,
   paddingPct: 0.08,
+  roadStyle: 'indented',
+  roadMm: 0.4,
 }
 
 const segmentsM: Pt[][] = [

@@ -6,7 +6,7 @@
  * used unchanged in the browser and in Node.
  */
 
-import type { Pt, Projection } from './projection'
+import type { Projection } from './projection'
 
 export interface HeightSource {
   /** mercator metres of the raster's north-west corner */
@@ -201,15 +201,4 @@ export function sampleGrid(
     }
   }
   return out
-}
-
-/** Convert a route/user point list into a hull-ish set of sample points. */
-export function gridCorners(sizeMeters: number): Pt[] {
-  const h = sizeMeters / 2
-  return [
-    { x: -h, y: -h },
-    { x: h, y: -h },
-    { x: h, y: h },
-    { x: -h, y: h },
-  ]
 }

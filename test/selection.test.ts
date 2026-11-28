@@ -24,6 +24,8 @@ const options: ModelOptions = {
   slotMode: 'through',
   floorMm: 0.4,
   paddingPct: 0.08,
+  roadStyle: 'indented',
+  roadMm: 0.4,
 }
 
 const selection = { lat: 46.02, lon: 7.75, groundWidthM: 2000 }

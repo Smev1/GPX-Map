@@ -30,14 +30,6 @@ export function ChevronDown({ size = 14, className }: IconProps & { className?: 
   )
 }
 
-export function ChevronRight({ size = 14 }: IconProps) {
-  return (
-    <svg {...base(size)}>
-      <path d="m9 6 6 6-6 6" />
-    </svg>
-  )
-}
-
 export function LayersIcon({ size = 16 }: IconProps) {
   return (
     <svg {...base(size)}>

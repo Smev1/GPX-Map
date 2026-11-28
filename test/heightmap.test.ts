@@ -56,7 +56,7 @@ describe('height sampling', () => {
   })
 
   it('builds a south-up grid from a height function', () => {
-    const grid = sampleGrid(5, 100, (x, y) => y)
+    const grid = sampleGrid(5, 100, (_x, y) => y)
     // row 0 is the south edge (y = -50), row 4 the north edge (y = +50)
     expect(grid[0]).toBeCloseTo(-50, 6)
     expect(grid[4 * 5]).toBeCloseTo(50, 6)

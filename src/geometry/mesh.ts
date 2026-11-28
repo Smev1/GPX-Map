@@ -209,14 +209,3 @@ export function mergeMeshes(meshes: SolidMesh[]): SolidMesh {
   }
   return { positions, indices }
 }
-
-/** Translate a mesh in place-safe copy. */
-export function translated(mesh: SolidMesh, dx: number, dy: number, dz: number): SolidMesh {
-  const positions = mesh.positions.slice()
-  for (let i = 0; i < positions.length; i += 3) {
-    positions[i] += dx
-    positions[i + 1] += dy
-    positions[i + 2] += dz
-  }
-  return { positions, indices: mesh.indices.slice() }
-}

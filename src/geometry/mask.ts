@@ -1,8 +1,7 @@
 /**
  * Model shapes: square / circle / hexagon.
  *
- * The polygon is the exact printable outline (no stair-stepping). The raster mask
- * is used for coverage tests and for layers that need cell-level work later.
+ * The polygon is the exact printable outline (no stair-stepping).
  *
  * Convention: polygons are CCW and centred on the origin; `unitEdges` returns
  * OUTWARD normals, so containment is `n·p <= d`.
@@ -52,72 +51,6 @@ export function shapePolygon(spec: ShapeSpec): Pt[] {
   const hex = regularPolygon(6, hw)
   const yScale = hd / ((hw * Math.sqrt(3)) / 2)
   return hex.map((p) => ({ x: p.x, y: p.y * yScale }))
-}
-
-export function polygonBounds(poly: Pt[]) {
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-  for (const p of poly) {
-    minX = Math.min(minX, p.x)
-    minY = Math.min(minY, p.y)
-    maxX = Math.max(maxX, p.x)
-    maxY = Math.max(maxY, p.y)
-  }
-  return { minX, minY, maxX, maxY, width: maxX - minX, depth: maxY - minY }
-}
-
-export function pointInPolygon(p: Pt, poly: Pt[]): boolean {
-  let inside = false
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[i]
-    const b = poly[j]
-    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) inside = !inside
-  }
-  return inside
-}
-
-export function distanceToPolygonEdge(p: Pt, poly: Pt[]): number {
-  let best = Infinity
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[j]
-    const b = poly[i]
-    const dx = b.x - a.x
-    const dy = b.y - a.y
-    const len2 = dx * dx + dy * dy
-    let t = len2 === 0 ? 0 : ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2
-    t = Math.max(0, Math.min(1, t))
-    const d = Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
-    if (d < best) best = d
-  }
-  return best
-}
-
-/** Raster mask over the model grid: 1 = inside the shape. */
-export function rasterMask(poly: Pt[], n: number, widthMm: number, depthMm: number, supersample = 3): Uint8Array {
-  const mask = new Uint8Array(n * n)
-  const stepX = widthMm / (n - 1)
-  const stepY = depthMm / (n - 1)
-  const startX = -widthMm / 2
-  const startY = -depthMm / 2
-  const samples = supersample * supersample
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const cx = startX + i * stepX
-      const cy = startY + j * stepY
-      let hits = 0
-      for (let a = 0; a < supersample; a++) {
-        for (let b = 0; b < supersample; b++) {
-          const sx = cx + ((a + 0.5) / supersample - 0.5) * stepX
-          const sy = cy + ((b + 0.5) / supersample - 0.5) * stepY
-          if (pointInPolygon({ x: sx, y: sy }, poly)) hits++
-        }
-      }
-      if (hits * 2 > samples) mask[j * n + i] = 1
-    }
-  }
-  return mask
 }
 
 export interface HalfPlane {

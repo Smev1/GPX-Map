@@ -329,7 +329,7 @@ export function MapPicker({
       handleMarkers.current = corners.map((corner) => {
         const element = document.createElement('div')
         element.className = 'crop-handle'
-        element.addEventListener('pointerdown', (event) => beginHandleDrag(event, element))
+        element.addEventListener('pointerdown', (event) => beginHandleDrag(event))
         return new maplibregl.Marker({ element, anchor: 'center' }).setLngLat([corner.lon, corner.lat]).addTo(map)
       })
     }
@@ -373,7 +373,7 @@ export function MapPicker({
   }
   syncRef.current = refresh
 
-  const beginHandleDrag = (event: PointerEvent, element: HTMLElement) => {
+  const beginHandleDrag = (event: PointerEvent) => {
     const map = mapRef.current
     const startSelection = latest.current.selection
     if (!map || !startSelection) return

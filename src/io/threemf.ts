@@ -1,5 +1,5 @@
 /**
- * 3MF writer: terrain, trail and water as separate coloured objects in one file.
+ * 3MF writer: terrain, trail, water and green as separate coloured objects.
  *
  * A 3MF is a ZIP of XML. Parts keep their colour, so a multi-colour printer can
  * load them in one job; STL cannot say "blue water", which is why this exists
