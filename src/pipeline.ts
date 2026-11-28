@@ -70,17 +70,28 @@ export interface ModelResult {
 
 export type ProgressFn = (stage: string, done: number) => void
 
-/** Ground extent and scale needed to contain the route in the chosen shape. */
-export function computeLayout(segments: Pt[][], options: ModelOptions): Layout {
+/** A manually chosen crop: centre and ground width, in local metres. */
+export interface LayoutOverride {
+  centreM: Pt
+  groundWidthM: number
+}
+
+/**
+ * Ground extent and scale. Auto-fits the route unless the map picker supplied
+ * an explicit crop.
+ */
+export function computeLayout(segments: Pt[][], options: ModelOptions, override?: LayoutOverride): Layout {
   const points = segments.flat()
   if (points.length < 2) throw new Error('Route has fewer than two points')
 
   const bounds = boundsOf(points)
-  const centre = { x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minY + bounds.maxY) / 2 }
+  const centre = override
+    ? override.centreM
+    : { x: (bounds.minX + bounds.maxX) / 2, y: (bounds.minY + bounds.maxY) / 2 }
   const shifted = points.map((p) => ({ x: p.x - centre.x, y: p.y - centre.y }))
 
   const requiredWidth = requiredGroundWidthM(options.shape, shifted)
-  const groundWidthM = Math.max(requiredWidth * (1 + options.paddingPct), 20)
+  const groundWidthM = override ? override.groundWidthM : Math.max(requiredWidth * (1 + options.paddingPct), 20)
   const depthMm = options.widthMm * depthRatio(options.shape)
 
   return {
@@ -98,11 +109,13 @@ export interface BuildInput {
   /** metres above sea level at a local-metre coordinate */
   heightAt: (x: number, y: number) => number
   options: ModelOptions
+  /** crop chosen on the map; omit to auto-fit the route */
+  selection?: LayoutOverride
 }
 
 export async function buildModel(input: BuildInput, onProgress?: ProgressFn): Promise<ModelResult> {
   const { options } = input
-  const layout = computeLayout(input.segmentsM, options)
+  const layout = computeLayout(input.segmentsM, options, input.selection)
   const warnings: string[] = []
 
   onProgress?.('Reading route', 0.05)

@@ -32,6 +32,19 @@ function buildMesh(mesh: SolidMesh, color: string, name: string): THREE.Mesh {
   return object
 }
 
+function frame(content: THREE.Group, camera: THREE.PerspectiveCamera, controls: OrbitControls) {
+  const box = new THREE.Box3().setFromObject(content)
+  const size = box.getSize(new THREE.Vector3()).length()
+  const centre = box.getCenter(new THREE.Vector3())
+  controls.target.copy(centre)
+  const direction = new THREE.Vector3(0.85, -1.15, 0.9).normalize().multiplyScalar(size * 1.85)
+  camera.position.copy(centre).add(direction)
+  camera.near = size / 200
+  camera.far = size * 30
+  camera.updateProjectionMatrix()
+  controls.update()
+}
+
 export function Viewer({ terrain, trail, showTerrain, showTrail }: ViewerProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const stateRef = useRef<SceneState | null>(null)
@@ -46,7 +59,7 @@ export function Viewer({ terrain, trail, showTerrain, showTrail }: ViewerProps) 
     host.appendChild(renderer.domElement)
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color('#0d1116')
+    scene.background = new THREE.Color('#f2f5ef')
 
     const camera = new THREE.PerspectiveCamera(38, host.clientWidth / Math.max(host.clientHeight, 1), 1, 8000)
     camera.up.set(0, 0, 1)
@@ -57,22 +70,22 @@ export function Viewer({ terrain, trail, showTerrain, showTrail }: ViewerProps) 
     controls.dampingFactor = 0.08
     controls.target.set(0, 0, 8)
 
-    scene.add(new THREE.HemisphereLight('#cfe0ff', '#1b2028', 1.35))
-    const key = new THREE.DirectionalLight('#ffffff', 2.3)
+    scene.add(new THREE.HemisphereLight('#ffffff', '#c8d3c2', 2.1))
+    const key = new THREE.DirectionalLight('#ffffff', 2.4)
     key.position.set(-180, -240, 300)
     scene.add(key)
-    const rim = new THREE.DirectionalLight('#9dbcff', 0.7)
-    rim.position.set(220, 180, 120)
-    scene.add(rim)
+    const fill = new THREE.DirectionalLight('#dfe9d9', 0.75)
+    fill.position.set(240, 160, 90)
+    scene.add(fill)
 
     const content = new THREE.Group()
     scene.add(content)
 
-    let frame = 0
+    let raf = 0
     const tick = () => {
       controls.update()
       renderer.render(scene, camera)
-      frame = requestAnimationFrame(tick)
+      raf = requestAnimationFrame(tick)
     }
     tick()
 
@@ -83,13 +96,16 @@ export function Viewer({ terrain, trail, showTerrain, showTrail }: ViewerProps) 
       renderer.setSize(width, height)
       camera.aspect = width / height
       camera.updateProjectionMatrix()
+      // The overlay opens at a different size than the canvas was created with,
+      // so re-frame rather than leaving the model cropped.
+      if (content.children.length > 0) frame(content, camera, controls)
     })
     observer.observe(host)
 
     stateRef.current = { renderer, camera, controls, content }
 
     return () => {
-      cancelAnimationFrame(frame)
+      cancelAnimationFrame(raf)
       observer.disconnect()
       controls.dispose()
       for (const child of content.children) {
@@ -118,22 +134,13 @@ export function Viewer({ terrain, trail, showTerrain, showTrail }: ViewerProps) 
       else material?.dispose()
     }
 
-    const terrainMesh = terrain ? buildMesh(terrain, '#93a68c', 'terrain') : null
-    const trailMesh = trail ? buildMesh(trail, '#e8722c', 'trail') : null
+    const terrainMesh = terrain ? buildMesh(terrain, '#b3c4aa', 'terrain') : null
+    const trailMesh = trail ? buildMesh(trail, '#c9622f', 'trail') : null
     if (terrainMesh) state.content.add(terrainMesh)
     if (trailMesh) state.content.add(trailMesh)
 
     if (state.content.children.length === 0) return
-    const box = new THREE.Box3().setFromObject(state.content)
-    const size = box.getSize(new THREE.Vector3()).length()
-    const centre = box.getCenter(new THREE.Vector3())
-    state.controls.target.copy(centre)
-    const direction = new THREE.Vector3(0.85, -1.15, 0.9).normalize().multiplyScalar(size * 1.1)
-    state.camera.position.copy(centre).add(direction)
-    state.camera.near = size / 200
-    state.camera.far = size * 30
-    state.camera.updateProjectionMatrix()
-    state.controls.update()
+    frame(state.content, state.camera, state.controls)
   }, [terrain, trail])
 
   useEffect(() => {

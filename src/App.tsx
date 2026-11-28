@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from 'react'
-import { parseGpx, trackBounds, type ParsedGpx } from './io/gpx'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { parseGpx, type ParsedGpx } from './io/gpx'
 import { makeProjection } from './geometry/projection'
 import { prepareRoute } from './geometry/route'
 import { heightAtLocal } from './geometry/heightmap'
@@ -7,8 +7,24 @@ import { fetchHeightSource } from './io/terrarium'
 import { meshToBinaryStl, downloadBuffer } from './io/stl'
 import { buildModel, computeLayout, type ModelOptions, type ModelResult } from './pipeline'
 import type { Shape } from './geometry/mask'
+import { clampGroundWidth, fitSelectionToTrack, requiredWidthAround, type MapSelection } from './selection'
 import { Viewer } from './Viewer'
+import { MapPicker, type Basemap } from './MapPicker'
 import { sampleGpx } from './sample'
+import {
+  ArrowLeft,
+  BoxIcon,
+  ChevronDown,
+  CircleIcon,
+  DownloadIcon,
+  HexIcon,
+  LayersIcon,
+  ResetIcon,
+  SearchIcon,
+  SquareIcon,
+  TargetIcon,
+  UploadIcon,
+} from './icons'
 
 const DEFAULTS: ModelOptions = {
   shape: 'square',
@@ -24,6 +40,8 @@ const DEFAULTS: ModelOptions = {
   paddingPct: 0.08,
 }
 
+const SIZE_PRESETS = [500, 1000, 2000, 5000, 10000]
+
 function slug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'gpx-map'
 }
@@ -32,8 +50,20 @@ function formatVolume(mm3: number): string {
   return `${(mm3 / 1000).toFixed(1)} cm³`
 }
 
+function formatKm(meters: number): string {
+  if (meters < 1000) return `${Math.round(meters)} m`
+  return `${(meters / 1000).toFixed(meters % 1000 === 0 ? 0 : 1)} km`
+}
+
+function shapeIcon(shape: Shape) {
+  if (shape === 'circle') return <CircleIcon />
+  if (shape === 'hexagon') return <HexIcon />
+  return <SquareIcon />
+}
+
 export default function App() {
   const [parsed, setParsed] = useState<ParsedGpx | null>(null)
+  const [selection, setSelectionState] = useState<MapSelection | null>(null)
   const [options, setOptions] = useState<ModelOptions>(DEFAULTS)
   const [result, setResult] = useState<ModelResult | null>(null)
   const [busy, setBusy] = useState(false)
@@ -41,37 +71,137 @@ export default function App() {
   const [progress, setProgress] = useState<{ label: string; pct: number } | null>(null)
   const [showTerrain, setShowTerrain] = useState(true)
   const [showTrail, setShowTrail] = useState(true)
-  const [dragging, setDragging] = useState(false)
+  const [showRoute, setShowRoute] = useState(true)
+  const [basemap, setBasemap] = useState<Basemap>('light')
+  const [view, setView] = useState<'map' | '3d'>('map')
+  const [focus, setFocus] = useState(0)
+  const [flyTo, setFlyTo] = useState<{ lat: number; lon: number; id: number } | null>(null)
+  const [query, setQuery] = useState('')
+  const [searching, setSearching] = useState(false)
+  const [dropActive, setDropActive] = useState(false)
+  const [printOpen, setPrintOpen] = useState(false)
+  const [trailOpen, setTrailOpen] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  const flyId = useRef(0)
+
+  const today = useMemo(
+    () => new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
+    [],
+  )
 
   const set = <K extends keyof ModelOptions>(key: K, value: ModelOptions[K]) =>
     setOptions((current) => ({ ...current, [key]: value }))
 
-  const loadFile = useCallback(async (file: File) => {
-    setError(null)
+  const setSelection = useCallback((next: MapSelection | null) => {
+    setSelectionState(next)
     setResult(null)
-    try {
-      const text = await file.text()
-      const tracks = parseGpx(text)
-      if (tracks.segments.length === 0) throw new Error('No track points found in that file')
-      setParsed({ ...tracks, name: tracks.name === 'GPX route' ? file.name : tracks.name })
-    } catch (cause) {
-      setParsed(null)
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
   }, [])
 
-  const generate = useCallback(async () => {
+  const trackLines = useMemo(
+    () => (parsed ? parsed.segments.map((segment) => segment.map((p) => ({ lat: p.lat, lon: p.lon }))) : []),
+    [parsed],
+  )
+
+  const loadTracks = useCallback((tracks: ParsedGpx) => {
+    setParsed(tracks)
+    setError(null)
+    setResult(null)
+    setSelectionState(fitSelectionToTrack(tracks.segments.flat(), DEFAULTS.shape, DEFAULTS.paddingPct))
+    setView('map')
+  }, [])
+
+  const loadFile = useCallback(
+    async (file: File) => {
+      setError(null)
+      setResult(null)
+      try {
+        const tracks = parseGpx(await file.text())
+        if (tracks.segments.length === 0) throw new Error('No track points found in that file')
+        loadTracks({ ...tracks, name: tracks.name === 'GPX route' ? file.name : tracks.name })
+      } catch (cause) {
+        setParsed(null)
+        setSelectionState(null)
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
+    },
+    [loadTracks],
+  )
+
+  const fitToRoute = () => {
     if (!parsed) return
+    setSelection(fitSelectionToTrack(parsed.segments.flat(), options.shape, options.paddingPct))
+    setFocus((value) => value + 1)
+  }
+
+  const changeShape = (shape: Shape) => {
+    set('shape', shape)
+    if (selection && parsed) {
+      const required = requiredWidthAround(selection, shape, parsed.segments.flat())
+      if (required > selection.groundWidthM) {
+        setSelection({ ...selection, groundWidthM: clampGroundWidth(required) })
+      }
+    }
+  }
+
+  const cycleShape = () => {
+    const order: Shape[] = ['square', 'circle', 'hexagon']
+    changeShape(order[(order.indexOf(options.shape) + 1) % order.length])
+  }
+
+  const cycleSize = () => {
+    if (!selection) return
+    const next = SIZE_PRESETS.find((size) => size > selection.groundWidthM + 1) ?? SIZE_PRESETS[0]
+    setSelection({ ...selection, groundWidthM: next })
+  }
+
+  const runSearch = async () => {
+    const place = query.trim()
+    if (!place) return
+    setSearching(true)
+    setError(null)
+    try {
+      const response = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(place)}`,
+      )
+      if (!response.ok) throw new Error(`Place search failed (${response.status})`)
+      const hits = (await response.json()) as { lat: string; lon: string }[]
+      const hit = hits[0]
+      if (!hit) throw new Error(`No place found for “${place}”`)
+      const lat = Number(hit.lat)
+      const lon = Number(hit.lon)
+      flyId.current += 1
+      setFlyTo({ lat, lon, id: flyId.current })
+      setSelection({ lat, lon, groundWidthM: selection?.groundWidthM ?? 1000 })
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  const reset = () => {
+    setOptions(DEFAULTS)
+    setShowTerrain(true)
+    setShowTrail(true)
+    setShowRoute(true)
+    setError(null)
+    if (parsed) {
+      setSelection(fitSelectionToTrack(parsed.segments.flat(), DEFAULTS.shape, DEFAULTS.paddingPct))
+      setFocus((value) => value + 1)
+    }
+  }
+
+  const generate = useCallback(async () => {
+    if (!parsed || !selection) return
     setBusy(true)
     setError(null)
     setResult(null)
     setProgress({ label: 'Starting', pct: 2 })
     try {
-      const bounds = trackBounds(parsed.segments)
-      const projection = makeProjection(bounds.centreLat, bounds.centreLon)
+      const projection = makeProjection(selection.lat, selection.lon)
       const local = prepareRoute(parsed.segments, projection, 20)
-      const layout = computeLayout(local, options)
+      const crop = { centreM: { x: 0, y: 0 }, groundWidthM: selection.groundWidthM }
+      const layout = computeLayout(local, options, crop)
 
       const half = layout.groundWidthM / 2 + 6 / layout.scale
       const southWest = projection.toLatLon(layout.centreM.x - half, layout.centreM.y - half)
@@ -93,10 +223,12 @@ export default function App() {
           segmentsM: local,
           heightAt: (x, y) => heightAtLocal(source, projection, x, y),
           options,
+          selection: crop,
         },
         (stage, done) => setProgress({ label: stage, pct: 40 + done * 58 }),
       )
       setResult(model)
+      setView('3d')
       setProgress({ label: 'Ready', pct: 100 })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -104,7 +236,7 @@ export default function App() {
     } finally {
       setBusy(false)
     }
-  }, [parsed, options])
+  }, [parsed, selection, options])
 
   const download = (kind: 'terrain' | 'trail' | 'both') => {
     if (!result || !parsed) return
@@ -113,91 +245,147 @@ export default function App() {
     downloadBuffer(meshToBinaryStl(mesh, `${base}-${kind}`), `${base}-${kind}.stl`)
   }
 
+  const areaLabel = selection ? formatKm(selection.groundWidthM) : '—'
+  const scaleLabel = selection ? `1 : ${Math.round((selection.groundWidthM * 1000) / options.widthMm).toLocaleString()}` : '—'
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div>
-          <h1>GPX Map</h1>
-          <p>Terrain and trail pieces, generated in your browser. Nothing is uploaded.</p>
+    <div
+      className="shell"
+      onDragOver={(event) => {
+        event.preventDefault()
+        setDropActive(true)
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget === event.target) setDropActive(false)
+      }}
+      onDrop={(event) => {
+        event.preventDefault()
+        setDropActive(false)
+        const file = event.dataTransfer.files?.[0]
+        if (file) void loadFile(file)
+      }}
+    >
+      <div className="map-layer">
+        <MapPicker
+          track={trackLines}
+          shape={options.shape}
+          selection={selection}
+          basemap={basemap}
+          showRoute={showRoute}
+          focusSignal={focus}
+          flyTo={flyTo}
+          onChange={setSelection}
+        />
+      </div>
+
+      <div className="brand">
+        <span className="brand-mark">
+          <BoxIcon />
+        </span>
+        <span className="brand-name">GPX Map</span>
+      </div>
+
+      <nav className="top-nav">
+        <div className="search-pill">
+          <SearchIcon />
+          <input
+            value={query}
+            placeholder="Search a new place…"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') void runSearch()
+            }}
+          />
+          <button type="button" className="btn-dark" onClick={() => void runSearch()} disabled={searching || !query.trim()}>
+            {searching ? 'Searching…' : 'Search'}
+          </button>
         </div>
-        <div className="topbar-note">print flat · no supports · 0.12–0.2 mm layers</div>
-      </header>
+        <button type="button" className="pill nav" onClick={() => fileInput.current?.click()}>
+          GPX
+        </button>
+        <button type="button" className="pill nav" onClick={() => setView('3d')} disabled={!result}>
+          3D View
+        </button>
+        <button type="button" className="pill nav" onClick={fitToRoute} disabled={!parsed}>
+          Fit box
+        </button>
+      </nav>
 
-      <main>
-        <aside className="panel">
-          <section
-            className={`dropzone${dragging ? ' dragging' : ''}`}
-            onDragOver={(event) => {
-              event.preventDefault()
-              setDragging(true)
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(event) => {
-              event.preventDefault()
-              setDragging(false)
-              const file = event.dataTransfer.files?.[0]
-              if (file) void loadFile(file)
-            }}
+      <div className="top-actions">
+        <span className="pill status">
+          {areaLabel} area · {parsed ? parsed.name : 'no route loaded'}
+        </span>
+        <button type="button" className="pill cta" onClick={() => download('terrain')} disabled={!result}>
+          <DownloadIcon /> Export STL
+        </button>
+      </div>
+
+      <div className="rail">
+        <button
+          type="button"
+          className="rail-btn"
+          onClick={() => setBasemap(basemap === 'light' ? 'detail' : 'light')}
+        >
+          <LayersIcon /> {basemap === 'light' ? 'Light' : 'Detail'}
+        </button>
+        <button type="button" className="rail-btn" onClick={cycleSize} disabled={!selection}>
+          {areaLabel} <ChevronDown />
+        </button>
+        <button type="button" className="rail-btn" onClick={cycleShape}>
+          {shapeIcon(options.shape)} <ChevronDown />
+        </button>
+        <button type="button" className="rail-btn" onClick={fitToRoute} disabled={!parsed} title="Fit the box to the route">
+          <TargetIcon />
+        </button>
+      </div>
+
+      <aside className="panel">
+        <div className="panel-scroll">
+          <header className="route-head">
+            <h1>{parsed?.name ?? 'No route yet'}</h1>
+            <p>{today}</p>
+            <button type="button" className="text-link" onClick={() => fileInput.current?.click()}>
+              {parsed ? 'Change GPX file' : 'Upload a GPX file'}
+            </button>
+            <button type="button" className="text-link" style={{ marginLeft: 12 }} onClick={() => loadTracks(parseGpx(sampleGpx))}>
+              Try a sample
+            </button>
+          </header>
+
+          <Section
+            title="Print detail"
+            open={printOpen}
+            onToggle={() => setPrintOpen((value) => !value)}
+            summary={`${options.gridN} grid · ${options.exaggeration}× height · ${options.baseMm} mm base`}
           >
-            <input
-              ref={fileInput}
-              type="file"
-              accept=".gpx,application/gpx+xml,text/xml"
-              onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (file) void loadFile(file)
-              }}
-            />
-            <button type="button" className="primary" onClick={() => fileInput.current?.click()}>
-              {parsed ? 'Choose another GPX' : 'Upload a GPX'}
-            </button>
-            <span className="hint">or drop it here</span>
-            <button
-              type="button"
-              className="link"
-              onClick={() => {
-                const tracks = parseGpx(sampleGpx)
-                setParsed(tracks)
-                setResult(null)
-                setError(null)
-              }}
-            >
-              try a sample route
-            </button>
-            {parsed && (
-              <p className="filemeta">
-                {parsed.name} · {parsed.segments.length} segment{parsed.segments.length === 1 ? '' : 's'} ·{' '}
-                {parsed.pointCount} points
-              </p>
-            )}
-          </section>
-
-          <section className="controls">
-            <div className="row">
-              <label>Shape</label>
+            <div className="field">
+              <span className="field-head">Shape</span>
               <div className="segmented">
                 {(['square', 'circle', 'hexagon'] as Shape[]).map((shape) => (
                   <button
                     key={shape}
                     type="button"
                     className={options.shape === shape ? 'active' : ''}
-                    onClick={() => set('shape', shape)}
+                    onClick={() => changeShape(shape)}
                   >
                     {shape}
                   </button>
                 ))}
               </div>
             </div>
-
-            <Slider label="Model width" value={options.widthMm} min={60} max={250} step={5} unit="mm"
-              onChange={(v) => set('widthMm', v)} />
-            <Slider label="Vertical exaggeration" value={options.exaggeration} min={1} max={6} step={0.25} unit="×"
-              onChange={(v) => set('exaggeration', v)} />
-            <Slider label="Base height" value={options.baseMm} min={3} max={8} step={0.5} unit="mm"
-              onChange={(v) => set('baseMm', v)} />
-
-            <div className="row">
-              <label>Grid</label>
+            <Slider label="Model width" value={options.widthMm} min={60} max={250} step={5} unit="mm" onChange={(v) => set('widthMm', v)} />
+            <Slider
+              label="Vertical exaggeration"
+              value={options.exaggeration}
+              min={1}
+              max={6}
+              step={0.25}
+              unit="×"
+              onChange={(v) => set('exaggeration', v)}
+            />
+            <Slider label="Base height" value={options.baseMm} min={3} max={8} step={0.5} unit="mm" onChange={(v) => set('baseMm', v)} />
+            <div className="field">
+              <span className="field-head">Elevation grid</span>
               <div className="segmented">
                 {[128, 256, 384].map((n) => (
                   <button key={n} type="button" className={options.gridN === n ? 'active' : ''} onClick={() => set('gridN', n)}>
@@ -206,54 +394,152 @@ export default function App() {
                 ))}
               </div>
             </div>
+          </Section>
 
-            <h2>Trail</h2>
-            <Slider label="Trail width" value={options.trailWidthMm} min={0.6} max={3} step={0.1} unit="mm"
-              onChange={(v) => set('trailWidthMm', v)} />
-            <Slider label="Trail height" value={options.trailHeightMm} min={0.8} max={3} step={0.1} unit="mm"
-              onChange={(v) => set('trailHeightMm', v)} />
+          <Section title="Map features" open summary={`${areaLabel} covered · ${scaleLabel}`}>
+            <div className="mode-switch">
+              <button type="button" className="active">
+                Terrain Mode
+              </button>
+              <button type="button" disabled title="City Mode (buildings and roads) is not built in this version">
+                City Mode <span className="pro">PRO</span>
+              </button>
+            </div>
+            <p className="note">
+              This crop covers {areaLabel} of ground at {scaleLabel}. Buildings and roads are not modelled yet, so the
+              terrain carries the map and the trail piece gives it the route.
+            </p>
+            <div className="field">
+              <div className="field-head">
+                <span style={{ color: 'var(--muted)' }}>Area width</span>
+                <span>{areaLabel}</span>
+              </div>
+              <input
+                type="range"
+                min={0.2}
+                max={20}
+                step={0.1}
+                value={selection ? Math.round(selection.groundWidthM / 100) / 10 : 1}
+                disabled={!selection}
+                onChange={(event) => {
+                  if (!selection) return
+                  setSelection({ ...selection, groundWidthM: clampGroundWidth(Number(event.target.value) * 1000) })
+                }}
+              />
+            </div>
+            <div className="toggle-list">
+              <ToggleRow label="Terrain" checked={showTerrain} onChange={setShowTerrain} />
+              <ToggleRow label="Trail piece" checked={showTrail} onChange={setShowTrail} />
+              <ToggleRow label="Route line" checked={showRoute} onChange={setShowRoute} />
+            </div>
+          </Section>
 
-            <h2>Slot fit</h2>
-            <div className="row">
-              <label>Slot type</label>
+          <Section
+            title="Trail settings"
+            open={trailOpen}
+            onToggle={() => setTrailOpen((value) => !value)}
+            summary={`${options.trailWidthMm} mm wide · ${options.trailHeightMm} mm high · separate piece`}
+          >
+            <Slider label="Trail width" value={options.trailWidthMm} min={0.6} max={3} step={0.1} unit="mm" onChange={(v) => set('trailWidthMm', v)} />
+            <Slider label="Trail height" value={options.trailHeightMm} min={0.8} max={3} step={0.1} unit="mm" onChange={(v) => set('trailHeightMm', v)} />
+            <div className="field">
+              <span className="field-head">Slot type</span>
               <div className="segmented">
                 <button type="button" className={options.slotMode === 'through' ? 'active' : ''} onClick={() => set('slotMode', 'through')}>
-                  through
+                  Through
                 </button>
                 <button type="button" className={options.slotMode === 'shelf' ? 'active' : ''} onClick={() => set('slotMode', 'shelf')}>
-                  shelf
+                  Shelf
                 </button>
               </div>
             </div>
-            <Slider label="Slot margin" value={options.marginMm} min={0} max={0.5} step={0.05} unit="mm"
-              onChange={(v) => set('marginMm', v)} />
+            <Slider label="Slot margin" value={options.marginMm} min={0} max={0.5} step={0.05} unit="mm" onChange={(v) => set('marginMm', v)} />
             {options.slotMode === 'shelf' && (
-              <Slider label="Shelf floor" value={options.floorMm} min={0.2} max={2} step={0.1} unit="mm"
-                onChange={(v) => set('floorMm', v)} />
+              <Slider label="Shelf floor" value={options.floorMm} min={0.2} max={2} step={0.1} unit="mm" onChange={(v) => set('floorMm', v)} />
             )}
+          </Section>
+        </div>
 
-            <button type="button" className="primary generate" disabled={!parsed || busy} onClick={() => void generate()}>
-              {busy ? progress?.label ?? 'Generating…' : 'Generate model'}
+        <div className="panel-footer">
+          <div className="mini">
+            <button type="button" onClick={() => download('both')} disabled={!result}>
+              <DownloadIcon /> Export
             </button>
-            {progress && busy && (
-              <div className="progress">
-                <div className="bar" style={{ width: `${Math.min(progress.pct, 100)}%` }} />
-              </div>
-            )}
-            {error && <p className="error">{error}</p>}
-          </section>
+            <button type="button" onClick={() => fileInput.current?.click()}>
+              <UploadIcon /> Import
+            </button>
+            <button type="button" onClick={reset}>
+              <ResetIcon /> Reset
+            </button>
+          </div>
+          {error && <p className="error">{error}</p>}
+          {busy && progress && (
+            <div className="progress">
+              <div className="bar" style={{ width: `${Math.min(progress.pct, 100)}%` }} />
+            </div>
+          )}
+          <button type="button" className="generate" disabled={!parsed || !selection || busy} onClick={() => void generate()}>
+            {busy ? progress?.label ?? 'Generating…' : 'Generate 3D Model'}
+          </button>
+        </div>
+      </aside>
 
-          {result && (
-            <section className="controls results">
+      {view === '3d' && result && (
+        <section className="overlay">
+          <header className="overlay-head">
+            <button type="button" className="pill nav" onClick={() => setView('map')}>
+              <ArrowLeft /> Back to map
+            </button>
+            <span className="overlay-title">{parsed?.name}</span>
+            <span className="spacer" />
+            <button type="button" className="pill cta" onClick={() => download('terrain')}>
+              Terrain STL
+            </button>
+            <button type="button" className="pill cta" onClick={() => download('trail')}>
+              Trail STL
+            </button>
+          </header>
+          <div className="overlay-body">
+            <div className="canvas-card">
+              <Viewer terrain={result.terrain} trail={result.trail} showTerrain={showTerrain} showTrail={showTrail} />
+            </div>
+            <aside className="side-card">
               <h2>Model</h2>
               <dl className="stats">
-                <div><dt>Size</dt><dd>{result.stats.widthMm.toFixed(1)} × {result.stats.depthMm.toFixed(1)} × {result.stats.heightMm.toFixed(1)} mm</dd></div>
-                <div><dt>Ground covered</dt><dd>{(result.stats.groundWidthM / 1000).toFixed(2)} km</dd></div>
-                <div><dt>Scale</dt><dd>1 : {Math.round(1000 / result.stats.scaleMmPerM)}</dd></div>
-                <div><dt>Route</dt><dd>{(result.stats.routeLengthMm / result.stats.scaleMmPerM / 1000).toFixed(2)} km</dd></div>
-                <div><dt>Terrain</dt><dd>{result.stats.terrainTriangles.toLocaleString()} tris · {formatVolume(result.stats.terrainVolumeMm3)}</dd></div>
-                <div><dt>Trail piece</dt><dd>{result.stats.trailTriangles.toLocaleString()} tris · {formatVolume(result.stats.trailVolumeMm3)}</dd></div>
-                <div><dt>Slot clearance</dt><dd>{result.stats.minClearanceMm.toFixed(2)} mm</dd></div>
+                <div>
+                  <dt>Size</dt>
+                  <dd>
+                    {result.stats.widthMm.toFixed(1)} × {result.stats.depthMm.toFixed(1)} × {result.stats.heightMm.toFixed(1)} mm
+                  </dd>
+                </div>
+                <div>
+                  <dt>Ground covered</dt>
+                  <dd>{(result.stats.groundWidthM / 1000).toFixed(2)} km</dd>
+                </div>
+                <div>
+                  <dt>Scale</dt>
+                  <dd>1 : {Math.round(1000 / result.stats.scaleMmPerM).toLocaleString()}</dd>
+                </div>
+                <div>
+                  <dt>Route</dt>
+                  <dd>{(result.stats.routeLengthMm / result.stats.scaleMmPerM / 1000).toFixed(2)} km</dd>
+                </div>
+                <div>
+                  <dt>Terrain</dt>
+                  <dd>
+                    {result.stats.terrainTriangles.toLocaleString()} tris · {formatVolume(result.stats.terrainVolumeMm3)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Trail piece</dt>
+                  <dd>
+                    {result.stats.trailTriangles.toLocaleString()} tris · {formatVolume(result.stats.trailVolumeMm3)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Slot clearance</dt>
+                  <dd>{result.stats.minClearanceMm.toFixed(2)} mm</dd>
+                </div>
               </dl>
               {result.warnings.length > 0 && (
                 <ul className="warnings">
@@ -263,28 +549,70 @@ export default function App() {
                 </ul>
               )}
               <div className="downloads">
-                <button type="button" className="primary" onClick={() => download('terrain')}>Terrain STL</button>
-                <button type="button" className="primary" onClick={() => download('trail')}>Trail STL</button>
-                <button type="button" className="secondary" onClick={() => download('both')}>Both in one STL</button>
+                <button type="button" className="primary" onClick={() => download('terrain')}>
+                  Download terrain STL
+                </button>
+                <button type="button" onClick={() => download('trail')}>
+                  Download trail STL
+                </button>
+                <button type="button" onClick={() => download('both')}>
+                  Both in one STL
+                </button>
               </div>
-            </section>
-          )}
-        </aside>
-
-        <section className="stage">
-          <Viewer terrain={result?.terrain ?? null} trail={result?.trail ?? null} showTerrain={showTerrain} showTrail={showTrail} />
-          <div className="stage-overlay">
-            <label><input type="checkbox" checked={showTerrain} onChange={(e) => setShowTerrain(e.target.checked)} /> terrain</label>
-            <label><input type="checkbox" checked={showTrail} onChange={(e) => setShowTrail(e.target.checked)} /> trail</label>
+            </aside>
           </div>
-          {!result && (
-            <div className="stage-empty">
-              <p>Upload a GPX and generate to see the model here.</p>
-              <p className="muted">The trail piece is cut from the same centreline as its slot, so it always fits.</p>
-            </div>
-          )}
         </section>
-      </main>
+      )}
+
+      {dropActive && <div className="drop-hint">Drop your GPX file</div>}
+
+      <input
+        ref={fileInput}
+        className="hidden-input"
+        type="file"
+        accept=".gpx,application/gpx+xml,text/xml"
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          if (file) void loadFile(file)
+          event.target.value = ''
+        }}
+      />
+    </div>
+  )
+}
+
+interface SectionProps {
+  title: string
+  summary: string
+  open: boolean
+  onToggle?: () => void
+  children?: ReactNode
+}
+
+function Section({ title, summary, open, onToggle, children }: SectionProps) {
+  return (
+    <section className="card-section">
+      <button type="button" className="section-head" onClick={onToggle} disabled={!onToggle}>
+        <span>{title}</span>
+        <ChevronDown className={open ? 'open' : ''} />
+      </button>
+      {open ? <div className="section-body">{children}</div> : <p className="section-summary">{summary}</p>}
+    </section>
+  )
+}
+
+function ToggleRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <div className="toggle-row">
+      <span className="toggle-label">{label}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        className={`switch${checked ? ' on' : ''}`}
+        onClick={() => onChange(!checked)}
+      />
     </div>
   )
 }
@@ -301,19 +629,15 @@ interface SliderProps {
 
 function Slider({ label, value, min, max, step, unit, onChange }: SliderProps) {
   return (
-    <div className="slider">
-      <div className="slider-head">
-        <label>{label}</label>
-        <span>{value}{unit}</span>
+    <div className="field">
+      <div className="field-head">
+        <span style={{ color: 'var(--muted)' }}>{label}</span>
+        <span>
+          {value}
+          {unit}
+        </span>
       </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} />
     </div>
   )
 }
